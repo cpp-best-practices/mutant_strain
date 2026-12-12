@@ -1,5 +1,7 @@
 # What CI installs besides strain, locked with hashes in requirements-ci.txt by
 #   pip-compile --generate-hashes --allow-unsafe --strip-extras requirements-ci.in
+# Validates .github/dependabot.yml against its published schema.
+check-jsonschema
 coverage>=7.17.3
 lizard
 mutmut
@@ -9,4 +11,6 @@ ruff>=0.17.5
 setuptools>=64
 # The live TUI, so its tests run rather than skip.
 textual>=8.2.8
+# Validates pyproject.toml; the extra adds the classifier and version checks, which otherwise need the network.
+validate-pyproject[all]
 zizmor

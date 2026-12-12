@@ -211,6 +211,41 @@ jobs:
       - name: Detect duplicated code
         run: npx --yes jscpd@4 --threshold 1 --format python --reporters console --gitignore strain tests fuzz
 
+  schema-validation:
+    name: schema validation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install check-jsonschema and validate-pyproject
+        run: python -m pip install --require-hashes -r requirements-ci.txt
+
+      - name: Validate the Dependabot configuration against its schema
+        run: check-jsonschema --builtin-schema vendor.dependabot .github/dependabot.yml
+
+      - name: Validate pyproject.toml against its schema
+        run: validate-pyproject pyproject.toml
+
+  image-soundness:
+    name: image soundness
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pngcheck
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends pngcheck
+
+      - name: Check that every PNG image decodes
+        run: git ls-files -z '*.png' | xargs -0 --no-run-if-empty pngcheck -q
+
   workflow-lint:
     name: workflow lint
     runs-on: ubuntu-latest
