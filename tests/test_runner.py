@@ -8,6 +8,7 @@ from unittest import mock
 from strain.estimate import BuildTimes, Order
 from strain.mutators import Mutant
 from strain.results import MutantState, SurvivorKind
+from strain.build import OtherPrograms, Target
 from strain.ctest import RunResult, Scheduling
 from strain.runner import (
     CoveredMutant,
@@ -19,6 +20,7 @@ from strain.runner import (
     Strategy,
     StrainError,
     batches,
+    needs_git,
     order_mutants,
     short_path,
 )
@@ -142,6 +144,66 @@ def covered(mutant: Mutant, *durations: float) -> CoveredMutant:
         PlannedMutant(source, frozenset(), mutant),
         [CoveringTest(f"test{number}", duration, source) for number, duration in enumerate(durations)],
     )
+
+
+def program(name: str, *dependencies: str) -> Target:
+    return Target(name, frozenset(), Path("/build/CMakeFiles") / f"{name}.dir", frozenset(dependencies), is_linked=True)
+
+
+class OtherProgramsOfATestTest(unittest.TestCase):
+    """A test that starts another program has that program rebuilt with each of its mutants."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        targets = [program("driver"), program("helper"), program("unit_tests", "plugin"), program("plugin")]
+        self.runner.test_targets = {"drives_helper": targets[0], "unit": targets[2]}
+        self.runner.other_programs = OtherPrograms({target.name: target for target in targets})
+        self.runner.verify_coverage_data = mock.Mock()  # type: ignore[method-assign]
+        self.coverage = mock.Mock()
+        self.coverage.collect.return_value = mock.sentinel.coverage
+        self.runner.coverage = self.coverage
+
+    def ran(self, test: str, *data_files: str) -> None:
+        self.coverage.data_files.return_value = [Path("/build/CMakeFiles") / name for name in data_files]
+        self.assertIs(self.runner.coverage_of(test), mock.sentinel.coverage)
+
+    def test_the_targets_of_a_test_are_its_own_and_the_programs_it_ran(self) -> None:
+        self.ran("drives_helper", "driver.dir/driver.cpp.gcda", "helper.dir/helper.cpp.gcda")
+
+        self.assertEqual(self.runner.targets_for(["drives_helper"]), ["driver", "helper"])
+
+    def test_a_library_that_the_tests_own_target_is_built_from_is_not_named_again(self) -> None:
+        self.ran("unit", "unit_tests.dir/unit.cpp.gcda", "plugin.dir/plugin.cpp.gcda")
+
+        self.assertEqual(self.runner.targets_for(["unit"]), ["unit_tests"])
+
+    def test_a_target_that_several_tests_need_is_built_once(self) -> None:
+        self.runner.test_targets["drives_again"] = program("driver")
+        for test in ("drives_helper", "drives_again"):
+            self.ran(test, "driver.dir/driver.cpp.gcda", "helper.dir/helper.cpp.gcda")
+
+        self.assertEqual(self.runner.targets_for(["drives_helper", "drives_again"]), ["driver", "helper"])
+
+    def test_everything_is_rebuilt_when_the_target_of_a_test_is_not_known(self) -> None:
+        self.ran("unit", "unit_tests.dir/unit.cpp.gcda")
+        self.ran("a_script", "helper.dir/helper.cpp.gcda")
+
+        self.assertEqual(self.runner.targets_for(["unit", "a_script"]), [None])
+
+    def test_the_coverage_data_is_checked_for_the_test_that_wrote_it(self) -> None:
+        self.ran("unit", "unit_tests.dir/unit.cpp.gcda")
+
+        self.runner.verify_coverage_data.assert_called_once_with("unit", mock.sentinel.coverage)  # type: ignore[attr-defined]
+
+
+class NeedsGitTest(unittest.TestCase):
+    def test_a_problem_with_a_remedy_names_the_command_to_run(self) -> None:
+        self.assertTrue(needs_git("no commit yet", "git commit").endswith(". Run `git commit` there first"))
+
+    def test_a_problem_without_a_remedy_names_no_command(self) -> None:
+        message = needs_git("git is not on PATH", "")
+        self.assertTrue(message.startswith("git is not on PATH; "))
+        self.assertNotIn("Run `", message)
 
 
 class BatchesTest(unittest.TestCase):

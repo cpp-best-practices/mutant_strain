@@ -1,6 +1,7 @@
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -82,6 +83,12 @@ class UnusableTest(unittest.TestCase):
         self.git("init", "--quiet")
         self.git("commit", "--quiet", "--allow-empty", "--message", "baseline")
         self.assertIsNone(unusable(self.root))
+
+    def test_git_does_not_speak_for_itself(self) -> None:
+        # Its own "fatal: not a git repository" would reach the terminal ahead of the message that says what to do.
+        script = "import sys; from pathlib import Path; from strain.git import unusable; unusable(Path(sys.argv[1]))"
+        ran = subprocess.run([sys.executable, "-c", script, str(self.root)], capture_output=True, text=True, check=True)
+        self.assertEqual((ran.stdout, ran.stderr), ("", ""))
 
     def test_git_missing_from_path(self) -> None:
         with mock.patch.dict(os.environ, {"PATH": str(self.root)}):

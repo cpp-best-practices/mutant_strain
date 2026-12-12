@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from strain.journal import Journal
@@ -54,6 +55,22 @@ class JournalTest(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             with journal.mutated(self.source, b"broken"):
                 raise KeyboardInterrupt
+        self.assertEqual(self.source.read_bytes(), b"int f() { return 1 + 2; }\n")
+        self.assertEqual(list((self.root / "journal").iterdir()), [])
+
+    def test_an_interrupt_just_after_the_restore_is_passed_on(self) -> None:
+        # The entry is gone already when the restore is done again, which is not a failure of its own.
+        unlink = Path.unlink
+
+        def interrupted_once_done(entry: Path, missing_ok: bool = False) -> None:
+            existed = entry.exists()
+            unlink(entry, missing_ok=missing_ok)
+            if existed:
+                raise KeyboardInterrupt
+
+        with mock.patch.object(Path, "unlink", interrupted_once_done), self.assertRaises(KeyboardInterrupt):
+            with self.journal.mutated(self.source, b"broken"):
+                pass
         self.assertEqual(self.source.read_bytes(), b"int f() { return 1 + 2; }\n")
         self.assertEqual(list((self.root / "journal").iterdir()), [])
 
