@@ -6,7 +6,7 @@ import shlex
 import subprocess
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -182,15 +182,70 @@ def _file_api_directory(build_dir: Path) -> Path:
     return build_dir / ".cmake" / "api" / "v1"
 
 
+# What a test can start or load: an archive is only ever part of one of these.
+LINKED_TARGET_TYPES = frozenset({"EXECUTABLE", "SHARED_LIBRARY", "MODULE_LIBRARY"})
+
+
 @dataclass(frozen=True, slots=True)
 class Target:
     name: str
     sources: frozenset[Path]
+    # The folder its object files go to, and with them the coverage data of the code they hold.
+    objects: Path = Path()
+    # The names of the targets it is built from, directly.
+    dependencies: frozenset[str] = frozenset()
+    is_linked: bool = False
 
 
-def _target_from_details(details: Mapping[str, Any], source_dir: Path) -> Target:
+def _target_from_details(details: Mapping[str, Any], source_dir: Path, build_dir: Path) -> Target:
     sources = frozenset((source_dir / source["path"]).resolve() for source in details.get("sources", []))
-    return Target(details["name"], sources)
+    folder = (build_dir / details.get("paths", {}).get("build", ".")).resolve()
+    return Target(
+        details["name"],
+        sources,
+        folder / "CMakeFiles" / f"{details['name']}.dir",
+        frozenset(dependency["id"].partition("::@")[0] for dependency in details.get("dependencies", [])),
+        details.get("type") in LINKED_TARGET_TYPES,
+    )
+
+
+def built_with(target: Target, targets: Mapping[str, Target]) -> set[str]:
+    """The names of `target` and of every target it is built from, directly or not."""
+    names = {target.name}
+    pending = list(target.dependencies)
+    while pending:
+        name = pending.pop()
+        if name not in names:
+            names.add(name)
+            pending += targets[name].dependencies if name in targets else ()
+    return names
+
+
+def programs_run(targets: Mapping[str, Target], data_files: Iterable[Path], own: Target | None) -> list[str]:
+    """The programs and loadable libraries that wrote `data_files`, coverage data, besides what `own` is built from."""
+    already_built = set() if own is None else built_with(own, targets)
+    folders = {parent for data_file in data_files for parent in data_file.parents}
+    return [
+        target.name
+        for target in targets.values()
+        if target.is_linked and target.name not in already_built and target.objects in folders
+    ]
+
+
+@dataclass(slots=True)
+class OtherPrograms:
+    """For each test, the programs and loadable libraries it ran besides what its own target is built from.
+
+    A test may start a program other than its own, or load a plugin. A build of the test's target does not rebuild
+    those, so a mutant in them would be tested against the code from before it.
+    """
+
+    targets: Mapping[str, Target] = field(default_factory=dict)
+    by_test: dict[str, list[str]] = field(default_factory=dict)
+
+    def remember(self, test: str, own: Target | None, data_files: Iterable[Path]) -> None:
+        """Works out what `test` ran from the coverage data files it left behind."""
+        self.by_test[test] = programs_run(self.targets, data_files, own)
 
 
 def _read_codemodel_artifacts(reply_dir: Path) -> dict[Path, Target]:
@@ -209,7 +264,9 @@ def _read_codemodel_artifacts(reply_dir: Path) -> dict[Path, Target]:
         for target in configuration["targets"]:
             details = json.loads((reply_dir / target["jsonFile"]).read_text())
             for artifact in details.get("artifacts", []):
-                artifacts[(build_dir / artifact["path"]).resolve()] = _target_from_details(details, source_dir)
+                artifacts[(build_dir / artifact["path"]).resolve()] = _target_from_details(
+                    details, source_dir, build_dir
+                )
     return artifacts
 
 

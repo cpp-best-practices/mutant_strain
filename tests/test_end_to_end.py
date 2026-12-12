@@ -144,6 +144,29 @@ static_assert(first_of(table) == 4);
 """
 COMPILE_TIME_TEST = '#include "sample.hpp"\n\nint main() { return add(2, 3) == 5 ? 0 : 1; }\n'
 
+# A test whose program starts another program, which it neither links nor depends on, to do the work.
+HELPER_PROGRAM = (
+    '#include "sample.hpp"\n#include <cstdio>\n\nint main() { return std::printf("%d\\n", add(2, 3)) < 0; }\n'
+)
+HELPER_DRIVER = """#include <cstdio>
+
+int main(int, char **argv)
+{
+  int sum = 0;
+  FILE *helper = popen(argv[1], "r");
+  if (helper == nullptr) { return 2; }
+  const bool printed = std::fscanf(helper, "%d", &sum) == 1;
+  pclose(helper);
+  return printed && sum == 5 ? 0 : 1;
+}
+"""
+HELPER_TARGETS = """
+add_executable(helper tests/helper.cpp)
+target_link_libraries(helper PRIVATE sample)
+add_executable(driver tests/driver.cpp)
+add_test(NAME drives_helper COMMAND driver $<TARGET_FILE:helper>)
+"""
+
 
 def run_strain(*argv: str) -> tuple[int, str, str]:
     stdout = io.StringIO()
@@ -582,6 +605,20 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(runner.target_for("sample_tests"), "sample_tests")
         self.assertEqual(runner.target_for("other_tests"), "other_tests")
         self.assertIsNone(runner.target_for("unknown_test"))
+
+    def test_a_program_the_test_starts_is_rebuilt_with_each_mutant(self) -> None:
+        (self.root / "tests" / "helper.cpp").write_text(HELPER_PROGRAM)
+        (self.root / "tests" / "driver.cpp").write_text(HELPER_DRIVER)
+        with (self.root / "CMakeLists.txt").open("a") as cmake_lists:
+            cmake_lists.write(HELPER_TARGETS)
+        configure_project(self.root, self.build_dir)
+
+        exit_code, stdout, _ = run_strain(
+            "--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir), "-R", "^drives_helper$"
+        )
+
+        self.assertEqual(exit_code, 0, stdout)
+        self.assertEqual(self.mutant_states(), [(3, "aor", "-", "killed")])
 
     def test_survivors_reach_the_console_with_their_source_and_line_coverage(self) -> None:
         configure_project(self.root, self.build_dir)

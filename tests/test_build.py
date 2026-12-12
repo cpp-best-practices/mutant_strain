@@ -10,13 +10,16 @@ from strain.build import (
     CompileCommand,
     CompilationDatabase,
     CompilerIdentity,
+    Target,
     build,
     build_command,
+    built_with,
     cmake_is_true,
     generator_warning,
     parallel_jobs,
     read_cmake_cache,
     read_cxx_compiler,
+    programs_run,
     target_artifacts,
 )
 
@@ -206,6 +209,54 @@ class BuildFolderTest(unittest.TestCase):
         self.assertIsNone(read_cxx_compiler(self.build_dir))
 
 
+def target(name: str, *dependencies: str, linked: bool = True) -> Target:
+    return Target(name, frozenset(), Path("/build/CMakeFiles") / f"{name}.dir", frozenset(dependencies), linked)
+
+
+class ProgramsRunTest(unittest.TestCase):
+    """Which programs a test ran, from the coverage data files that their object files wrote."""
+
+    TARGETS = {
+        each.name: each
+        for each in (
+            target("driver"),
+            target("helper", "core"),
+            target("core", linked=False),
+            target("unit_tests", "plugin_api"),
+            target("plugin_api", "core"),
+        )
+    }
+
+    def run_by(self, own: str | None, *data_files: str) -> list[str]:
+        files = [Path("/build/CMakeFiles") / data_file for data_file in data_files]
+        return programs_run(self.TARGETS, files, None if own is None else self.TARGETS[own])
+
+    def test_a_program_the_test_started_is_named(self) -> None:
+        self.assertEqual(
+            self.run_by("driver", "driver.dir/driver.cpp.gcda", "helper.dir/src/main.cpp.gcda"), ["helper"]
+        )
+
+    def test_an_archive_is_not_named_because_nothing_runs_it_on_its_own(self) -> None:
+        self.assertEqual(self.run_by("driver", "core.dir/core.cpp.gcda"), [])
+
+    def test_what_the_tests_own_target_is_built_from_is_not_named_again(self) -> None:
+        self.assertEqual(self.run_by("unit_tests", "unit_tests.dir/a.cpp.gcda", "plugin_api.dir/api.cpp.gcda"), [])
+
+    def test_a_program_that_wrote_no_data_did_not_run(self) -> None:
+        self.assertEqual(self.run_by("driver", "driver.dir/driver.cpp.gcda"), [])
+
+    def test_a_test_without_a_target_names_every_program_it_ran(self) -> None:
+        self.assertEqual(
+            self.run_by(None, "driver.dir/driver.cpp.gcda", "helper.dir/main.cpp.gcda"), ["driver", "helper"]
+        )
+
+    def test_a_target_is_built_with_everything_it_depends_on_however_indirectly(self) -> None:
+        self.assertEqual(built_with(self.TARGETS["unit_tests"], self.TARGETS), {"unit_tests", "plugin_api", "core"})
+
+    def test_a_dependency_without_a_file_of_its_own_is_still_named(self) -> None:
+        self.assertEqual(built_with(target("tool", "headers"), self.TARGETS), {"tool", "headers"})
+
+
 @unittest.skipUnless(shutil.which("cmake") and shutil.which("g++"), "needs cmake and g++")
 class TargetBuildTest(unittest.TestCase):
     def setUp(self) -> None:
@@ -226,6 +277,20 @@ class TargetBuildTest(unittest.TestCase):
         self.assertEqual(
             artifacts[self.build_dir / "sample_tests"].sources, {(FIXTURE / "tests" / "sample_tests.cpp").resolve()}
         )
+
+    def test_targets_say_what_they_are_and_what_they_depend_on(self) -> None:
+        artifacts = target_artifacts(self.build_dir)
+        program, library = artifacts[self.build_dir / "sample_tests"], artifacts[self.build_dir / "libsample.a"]
+        self.assertTrue(program.is_linked)
+        self.assertEqual(program.dependencies, {"sample"})
+        self.assertFalse(library.is_linked)
+        self.assertEqual(library.dependencies, set())
+
+    def test_targets_know_where_their_object_files_go(self) -> None:
+        self.assertTrue(build(self.build_dir, "sample_tests"))
+        artifacts = target_artifacts(self.build_dir)
+        compiled = artifacts[self.build_dir / "libsample.a"].objects / "src" / "sample.cpp.o"
+        self.assertTrue(compiled.is_file(), compiled)
 
     def test_building_a_target_leaves_other_targets_alone(self) -> None:
         self.assertTrue(build(self.build_dir, "sample_tests"))

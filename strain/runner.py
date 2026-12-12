@@ -17,6 +17,7 @@ from .build import (
     BuildClock,
     CompilationDatabase,
     CompileCommand,
+    OtherPrograms,
     Target,
     build,
     build_command,
@@ -253,6 +254,7 @@ class Runner:
         self.checked = False
         self.sites: dict[str, list[OperatorSite]] = {}
         self.test_targets: dict[str, Target] = {}
+        self.other_programs = OtherPrograms()
         self.build_is_mutated = False
         self.coverage_verified = False
         self.build_jobs: int | None = None
@@ -369,6 +371,7 @@ class Runner:
 
     def find_test_targets(self) -> dict[str, Target]:
         artifacts = target_artifacts(self.build_dir)
+        self.other_programs.targets = {target.name: target for target in artifacts.values()}
         return {
             test: artifacts[executable]
             for test, executable in ctest.executables_by_test(self.build_dir).items()
@@ -511,9 +514,19 @@ class Runner:
             yield
 
     def targets_for(self, tests: Sequence[str]) -> list[str | None]:
-        """The targets to rebuild for `tests`, or just None to rebuild everything when one of them has no target."""
-        targets = [self.target_for(test) for test in tests]
+        """The targets to rebuild for `tests`: each one's own and those of the other programs it ran, or just None to
+        rebuild everything when one of them has no target."""
+        targets: list[str | None] = []
+        for test in tests:
+            targets += [self.target_for(test), *self.other_programs.by_test.get(test, ())]
         return [None] if None in targets else list(dict.fromkeys(targets))
+
+    def coverage_of(self, test: str) -> dict[Path, FileCoverage]:
+        """What `test`, which just ran, executed; also remembers the programs it ran, to rebuild with its mutants."""
+        coverage = self.coverage.collect()
+        self.verify_coverage_data(test, coverage)
+        self.other_programs.remember(test, self.test_targets.get(test), self.coverage.data_files())
+        return coverage
 
     def build_failure(
         self, planned: PlannedMutant, targets: Sequence[str | None], label: str
@@ -669,8 +682,7 @@ class Runner:
         return results
 
     def plan_test(self, test: str, duration: float) -> list[PlannedMutant]:
-        coverage = self.coverage.collect()
-        self.verify_coverage_data(test, coverage)
+        coverage = self.coverage_of(test)
         planned = order_planned(
             self.plan_mutants(self.source_files(coverage, self.test_code(test))), self.options.order, self.build_times
         )
@@ -858,8 +870,7 @@ class Runner:
             duration = self.run_baseline(test, events)
             if duration is None:
                 continue
-            coverage = self.coverage.collect()
-            self.verify_coverage_data(test, coverage)
+            coverage = self.coverage_of(test)
             baselined.append(BaselinedTest(test, duration, self.source_files(coverage, self.test_code(test))))
         return baselined
 
