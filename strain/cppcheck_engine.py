@@ -18,9 +18,18 @@ MAIN_FILE_INDEX = "0"
 # but leaves that configuration out of the dump, so only these messages tell a failed parse from a file without operators.
 FIELD_SEPARATOR = "\t"
 MESSAGE_TEMPLATE = FIELD_SEPARATOR.join(("{line}", "{id}", "{message}"))
-# The ids of cppcheck's InternalError types: each one means cppcheck gave up on a configuration.
+# The ids of cppcheck's InternalError types, each of which means cppcheck gave up on a configuration, and of the
+# `#error` that stops the only configuration: a header that checks what was included before it, read alone.
 PARSE_FAILURE_IDS = frozenset(
-    {"syntaxError", "unknownMacro", "internalAstError", "internalError", "cppcheckLimit", "instantiationError"}
+    {
+        "syntaxError",
+        "unknownMacro",
+        "internalAstError",
+        "internalError",
+        "cppcheckLimit",
+        "instantiationError",
+        "preprocessorErrorDirective",
+    }
 )
 
 
