@@ -9,6 +9,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import TextIO
 
@@ -225,9 +226,25 @@ class Outcome:
     detail: str = ""
 
 
-def batches(tests: Sequence[CoveringTest], size: int) -> Iterator[Sequence[CoveringTest]]:
-    for start in range(0, len(tests), size):
-        yield tests[start : start + size]
+def _fits(
+    test: CoveringTest, batch: Sequence[CoveringTest], size: int, scheduling: Mapping[str, ctest.Scheduling]
+) -> bool:
+    needs = [scheduling.get(each.name, ctest.Scheduling()) for each in (test, *batch)]
+    return sum(each.processors for each in needs) <= size and all(needs[0].allows(other) for other in needs[1:])
+
+
+def batches(
+    tests: Sequence[CoveringTest], size: int, scheduling: Mapping[str, ctest.Scheduling]
+) -> Iterator[Sequence[CoveringTest]]:
+    """`tests` in order, as many together as `size` processors hold and as CTest itself would run side by side."""
+    batch: list[CoveringTest] = []
+    for test in tests:
+        if batch and not _fits(test, batch, size, scheduling):
+            yield batch
+            batch = []
+        batch.append(test)
+    if batch:
+        yield batch
 
 
 def survivor_kind(coverage: FileCoverage, line: int) -> SurvivorKind | None:
@@ -940,13 +957,18 @@ class Runner:
         """Runs `tests` on the built mutant, `--jobs` at a time, until a batch detects it."""
         line = planned.mutant.line
         outcomes: list[tuple[CoveringTest, Outcome]] = []
-        for batch in batches(tests, self.options.jobs):
+        for batch in batches(tests, self.options.jobs, self.scheduling):
             self.console.status(f"{label}  running {', '.join(test.name for test in batch)}…")
             runs = self.run_batch(batch)
             outcomes += [(test, self.classify(run, test.source.coverage, line)) for test, run in zip(batch, runs)]
             if any(outcome.state in DETECTED_STATES for _, outcome in outcomes):
                 break
         return outcomes
+
+    @cached_property
+    def scheduling(self) -> dict[str, ctest.Scheduling]:
+        """What keeps each test from running beside others; only `--jobs` above 1 runs tests side by side."""
+        return ctest.scheduling(self.build_dir) if self.options.jobs > 1 else {}
 
     def run_batch(self, batch: Sequence[CoveringTest]) -> list[ctest.RunResult]:
         """Runs a lone test on this thread, so Ctrl-C and SIGTERM stop its CTest at once, and a batch in parallel."""
