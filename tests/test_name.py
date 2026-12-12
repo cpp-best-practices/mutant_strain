@@ -76,5 +76,20 @@ class ProjectNameTest(unittest.TestCase):
                     self.assertNotIn(NAME, text)
 
 
+class ReadmeCommandsTest(unittest.TestCase):
+    """What a reader copies from the README must be this project's command and this project's package."""
+
+    README = (ROOT / "README.md").read_text(encoding="utf-8")
+
+    def test_every_run_command_is_the_installed_one(self) -> None:
+        self.assertEqual(re.findall(r"(?m)^.*(?<!mutant_)\bstrain run\b.*$", self.README), [])
+        self.assertIn(f"{NAME} run --build-dir", self.README)
+
+    def test_the_install_command_installs_this_project(self) -> None:
+        # `strain` on PyPI is an unrelated package, and this project is not published there.
+        self.assertEqual(re.findall(r'(?m)^pip install "?strain\b.*$', self.README), [])
+        self.assertIn('pip install "git+https://github.com/cpp-best-practices/mutant_strain"', self.README)
+
+
 if __name__ == "__main__":
     unittest.main()
