@@ -1,3 +1,4 @@
+import importlib.util
 import re
 import tomllib
 import unittest
@@ -10,6 +11,7 @@ WORKFLOW = WORKFLOWS / "ci.yml"
 ACTION_REFERENCE = re.compile(r"^\s*(?:-\s*)?uses:\s*(?P<reference>\S+)", re.MULTILINE)
 FULL_COMMIT = re.compile(r"@[0-9a-f]{40}")
 README = ROOT / "README.md"
+MUTMUT = importlib.util.find_spec("mutmut")
 LOCK_FILE = re.compile(r"-r (requirements-[\w-]+\.txt)")
 PINNED_WITH_A_HASH = re.compile(r"(?m)^([\w.-]+)==[\w.]+ \\\n +--hash=sha256:[0-9a-f]{64}")
 
@@ -202,9 +204,27 @@ class ProjectValidatorFindingsTest(unittest.TestCase):
         self.assertRegex(target.read_text(encoding="utf-8"), r"(?m)^\s*atheris\.Setup\(")
         self.assertRegex(workflow_text(), r"python fuzz/fuzz_mutators\.py -max_total_time=\d+")
 
-    def test_ci_mutation_tests_the_changed_modules(self) -> None:
-        self.assertRegex((ROOT / "pyproject.toml").read_text(encoding="utf-8"), r"(?m)^\[tool\.mutmut\]$")
-        self.assertRegex(workflow_text(), r"mutmut run \$MUTANTS")
+    def test_ci_mutation_tests_the_changed_functions(self) -> None:
+        self.assertIn("mutmut", pyproject()["tool"])
+        mutation = job("mutation-testing")
+        self.assertIn('python tools/changed_mutants.py "$BASE" > patterns.txt', mutation)
+        self.assertIn('mutmut run "${patterns[@]}"', mutation)
+
+    def test_the_mutation_run_stops_before_ci_cancels_its_job(self) -> None:
+        mutation = job("mutation-testing")
+        budget = re.search(r"budget=\$\(\((\d+) \* 60\)\)", mutation)
+        grace = re.search(r'timeout --signal=INT --kill-after=(\d+)m "\$budget" mutmut run', mutation)
+        limit = re.search(r"timeout-minutes: (\d+)", mutation)
+        assert budget is not None and grace is not None and limit is not None
+        self.assertLess(int(budget[1]) + int(grace[1]), int(limit[1]))
+
+    @unittest.skipUnless(MUTMUT, "needs mutmut")
+    def test_changed_functions_that_hold_nothing_to_mutate_do_not_fail_the_job(self) -> None:
+        # mutmut exits 1 with these words when the patterns match no mutant, which says nothing against the tests.
+        words = "Filtered for specific mutants, but nothing matches"
+        self.assertIn(f"grep -q '{words}' mutmut.log", job("mutation-testing"))
+        assert MUTMUT is not None and MUTMUT.origin is not None
+        self.assertIn(words, Path(MUTMUT.origin).with_name("__main__.py").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
