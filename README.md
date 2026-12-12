@@ -10,9 +10,9 @@
 
 strain changes your code in small ways (`<` becomes `<=`, `&&` becomes `||`) and checks whether your tests notice. Every mutant that survives points at a test that runs the code but doesn't really check it.
 
-![The strain run --ui live TUI in a 120x36 terminal: the Survivors tab lists three survivors and shows the selected one with its coverage, a hint and a highlighted diff](docs/images/tui-120x36.png)
+![The mutant_strain run --ui live TUI in a 120x36 terminal: the Survivors tab lists three survivors and shows the selected one with its coverage, a hint and a highlighted diff](docs/images/tui-120x36.png)
 
-*`strain run --ui live` on `tests/fixtures/sample_project` after the run, with the second survivor selected.*
+*`mutant_strain run --ui live` on `tests/fixtures/sample_project` after the run, with the second survivor selected.*
 
 > **Status:** design stage, not yet usable.
 > Design doc: <!-- TODO(claude): link the design doc -->
@@ -47,10 +47,14 @@ Notes for whoever fills this in (human or Claude Code):
 
 ## Install
 
+mutant_strain is not on PyPI yet, and the `strain` package there is an unrelated project. Install it from this
+repository; the command it installs is `mutant_strain`:
+
 ```sh
-# TODO(claude): replace once packaging exists
-pip install strain            # core
-pip install "strain[ui]"      # with the live TUI
+pip install "git+https://github.com/cpp-best-practices/mutant_strain"   # core
+# with the live TUI, and with the tree-sitter engine as well
+pip install "mutant-strain[ui] @ git+https://github.com/cpp-best-practices/mutant_strain"
+pip install "mutant-strain[tree-sitter,ui] @ git+https://github.com/cpp-best-practices/mutant_strain"
 ```
 
 ## Quick start
@@ -73,9 +77,9 @@ cmake --build build-strain
 ### 2. Run it
 
 ```sh
-strain run --build-dir build-strain              # all tests
-strain run --build-dir build-strain -R parser    # only tests matching "parser"
-strain run --build-dir build-strain --since main # only lines changed since main
+mutant_strain run --build-dir build-strain              # all tests
+mutant_strain run --build-dir build-strain -R parser    # only tests matching "parser"
+mutant_strain run --build-dir build-strain --since main # only lines changed since main
 ```
 
 Add `--ui live` (with `strain[ui]` installed) to watch the run in a full-screen TUI, described [below](#live-tui).
@@ -103,7 +107,7 @@ Action items
 
 ## Live TUI
 
-`strain run --ui live` shows the run in a full-screen TUI built on [Textual](https://textual.textualize.io/). Without
+`mutant_strain run --ui live` shows the run in a full-screen TUI built on [Textual](https://textual.textualize.io/). Without
 Textual installed, it warns and prints plain output instead. Use the keyboard or the mouse.
 
 | View | Shows |
@@ -182,7 +186,7 @@ strain checks every translation unit for:
 Each check is `error`, `warn` or `ignore`; the default is `error`.
 
 ```sh
-strain run --safety-nets=warn
+mutant_strain run --safety-nets=warn
 ```
 
 <!-- TODO(claude): document per-check overrides in the config file -->
@@ -253,7 +257,7 @@ strain's exit status is what a CI job should fail on:
   clean one.
 
 **Pipes hide the exit status unless the step says `shell: bash`.** Without a `shell:` key, GitHub Actions runs
-`bash -e`, without `pipefail`, so `strain run … | tee strain.log` returns the status of `tee` and the step passes
+`bash -e`, without `pipefail`, so `mutant_strain run … | tee strain.log` returns the status of `tee` and the step passes
 whatever strain found. With `shell: bash`, GitHub adds `-o pipefail`.
 
 This job tests the lines a pull request changes, puts the summary on the run's page and keeps the full report:
@@ -287,7 +291,7 @@ jobs:
       - name: Mutation test
         shell: bash # adds -o pipefail, so the step fails when strain does, even through tee
         run: |
-          strain run --build-dir build-strain --ui log --since "origin/${{ github.base_ref }}" --threshold 80 \
+          mutant_strain run --build-dir build-strain --ui log --since "origin/${{ github.base_ref }}" --threshold 80 \
             | tee strain.log
       - name: Job summary
         if: always()
