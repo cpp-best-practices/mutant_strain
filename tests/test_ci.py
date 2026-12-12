@@ -8,10 +8,30 @@ WORKFLOW = WORKFLOWS / "ci.yml"
 ACTION_REFERENCE = re.compile(r"^\s*(?:-\s*)?uses:\s*(?P<reference>\S+)", re.MULTILINE)
 FULL_COMMIT = re.compile(r"@[0-9a-f]{40}")
 README = ROOT / "README.md"
+LOCK_FILE = re.compile(r"-r (requirements-[\w-]+\.txt)")
+PINNED_WITH_A_HASH = re.compile(r"(?m)^([\w.-]+)==[\w.]+ \\\n +--hash=sha256:[0-9a-f]{64}")
 
 
 def workflow_text() -> str:
     return WORKFLOW.read_text(encoding="utf-8")
+
+
+def job(name: str) -> str:
+    """The workflow's text of the job with the id `name`."""
+    match = re.search(rf"(?ms)^  {re.escape(name)}:\n(.*?)(?=^  \S|\Z)", workflow_text())
+    assert match is not None, f"the workflow has no {name} job"
+    return match[1]
+
+
+def pinned_packages(locks: list[str]) -> set[str]:
+    """The packages that the lock files named `locks` pin to one version with a hash."""
+    return {name for lock in locks for name in PINNED_WITH_A_HASH.findall((ROOT / lock).read_text(encoding="utf-8"))}
+
+
+def requirements(path: Path) -> list[str]:
+    """The lines of a requirements `.in` file that name a requirement."""
+    lines = (line.strip() for line in path.read_text(encoding="utf-8").splitlines())
+    return [line for line in lines if line and not line.startswith("#")]
 
 
 class ProjectValidatorJobTest(unittest.TestCase):
@@ -75,6 +95,24 @@ class ValidatorStandardsTest(unittest.TestCase):
 
     def test_dependencies_are_updated_automatically(self) -> None:
         self.assertTrue((ROOT / ".github" / "dependabot.yml").is_file())
+
+
+class LockFilesTest(unittest.TestCase):
+    """Dependabot recompiles a lock file with Python 3.11, the lowest version `requires-python` allows."""
+
+    def test_the_fuzzing_job_installs_atheris_from_a_lock_file_with_hashes(self) -> None:
+        self.assertIn("atheris", pinned_packages(LOCK_FILE.findall(job("fuzzing"))))
+
+    def test_no_requirement_has_an_environment_marker(self) -> None:
+        # pip-compile leaves out a requirement whose marker is false where it runs, so Dependabot would drop it.
+        sources = sorted(ROOT.glob("requirements-*.in"))
+        self.assertTrue(sources)
+        self.assertEqual([line for source in sources for line in requirements(source) if ";" in line], [])
+
+    def test_every_lock_file_is_audited(self) -> None:
+        audited = re.search(r"(?m)^ +inputs: (.+)$", job("dependency-audit"))
+        assert audited is not None
+        self.assertEqual(sorted(audited[1].split()), sorted(lock.name for lock in ROOT.glob("requirements-*.txt")))
 
 
 def action_references() -> list[str]:

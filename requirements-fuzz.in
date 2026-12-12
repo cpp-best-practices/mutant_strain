@@ -1,0 +1,7 @@
+# What the fuzzing job installs besides requirements-ci.txt, locked with hashes in requirements-fuzz.txt by
+#   pip-compile --generate-hashes --allow-unsafe --strip-extras requirements-fuzz.in
+# run with Python 3.12 or later on Linux: atheris ships wheels only for those, and no source distribution.
+# It has a file of its own, without an environment marker, because Dependabot recompiles a lock file with Python 3.11:
+# pip-compile leaves out a requirement whose marker is false where it runs, which is how atheris once left
+# requirements-ci.txt. For the same reason Dependabot cannot upgrade atheris: recompile this file by hand.
+atheris
