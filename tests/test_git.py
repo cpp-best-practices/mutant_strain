@@ -1,10 +1,12 @@
+import contextlib
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import unittest
+from collections.abc import Iterator
 from pathlib import Path
+from typing import IO
 from unittest import mock
 
 from strain.git import parse_changed_lines, unusable
@@ -48,6 +50,22 @@ class ParseChangedLinesTest(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("git"), "needs git")
+@contextlib.contextmanager
+def written_by_child_processes() -> Iterator[IO[bytes]]:
+    """A file that takes what reaches this process's standard output and error while the block runs, which is where
+    a child process writes unless its output is captured."""
+    with tempfile.NamedTemporaryFile() as written:
+        saved = [(stream, os.dup(stream)) for stream in (1, 2)]
+        try:
+            for stream, _ in saved:
+                os.dup2(written.fileno(), stream)
+            yield written
+        finally:
+            for stream, original in saved:
+                os.dup2(original, stream)
+                os.close(original)
+
+
 class UnusableTest(unittest.TestCase):
     """Why git cannot answer for a folder and the commands that put it right, before any git command fails on it."""
 
@@ -86,9 +104,9 @@ class UnusableTest(unittest.TestCase):
 
     def test_git_does_not_speak_for_itself(self) -> None:
         # Its own "fatal: not a git repository" would reach the terminal ahead of the message that says what to do.
-        script = "import sys; from pathlib import Path; from strain.git import unusable; unusable(Path(sys.argv[1]))"
-        ran = subprocess.run([sys.executable, "-c", script, str(self.root)], capture_output=True, text=True, check=True)
-        self.assertEqual((ran.stdout, ran.stderr), ("", ""))
+        with written_by_child_processes() as written:
+            unusable(self.root)
+            self.assertEqual(Path(written.name).read_text(), "")
 
     def test_git_missing_from_path(self) -> None:
         with mock.patch.dict(os.environ, {"PATH": str(self.root)}):
