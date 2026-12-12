@@ -613,12 +613,15 @@ class EndToEndTest(unittest.TestCase):
             cmake_lists.write(HELPER_TARGETS)
         configure_project(self.root, self.build_dir)
 
-        exit_code, stdout, _ = run_strain(
-            "--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir), "-R", "^drives_helper$"
-        )
+        for strategy in ("per-test", "per-mutant"):
+            with self.subTest(strategy=strategy):
+                exit_code, stdout, _ = run_strain(
+                    *("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir)),
+                    *("-R", "^drives_helper$", "--strategy", strategy),
+                )
 
-        self.assertEqual(exit_code, 0, stdout)
-        self.assertEqual(self.mutant_states(), [(3, "aor", "-", "killed")])
+                self.assertEqual(exit_code, 0, stdout)
+                self.assertEqual(self.mutant_states(), [(3, "aor", "-", "killed")])
 
     def test_survivors_reach_the_console_with_their_source_and_line_coverage(self) -> None:
         configure_project(self.root, self.build_dir)

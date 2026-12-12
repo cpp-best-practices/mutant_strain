@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from strain.ctest import Scheduling, executables_by_test, scheduling, scheduling_of
+from strain.ctest import Scheduling, executables_by_test, list_tests, scheduling, scheduling_of
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample_project"
 
@@ -81,6 +81,20 @@ class TestExecutablesTest(unittest.TestCase):
             executables_by_test(self.build_dir),
             {"sample_tests": self.build_dir / "sample_tests", "other_tests": self.build_dir / "other_tests"},
         )
+
+    def test_the_tests_are_those_that_match_the_include_pattern_and_not_the_exclude_pattern(self) -> None:
+        self.assertEqual(list_tests(self.build_dir, None, None), ["sample_tests", "other_tests"])
+        self.assertEqual(list_tests(self.build_dir, "^sample", None), ["sample_tests"])
+        self.assertEqual(list_tests(self.build_dir, None, "^sample"), ["other_tests"])
+        self.assertEqual(list_tests(self.build_dir, "_tests$", "^other"), ["sample_tests"])
+        self.assertEqual(list_tests(self.build_dir, "^sample", "^sample"), [])
+
+    def test_a_listing_that_ctest_cannot_give_is_an_error(self) -> None:
+        unreadable = self.build_dir / "unreadable"
+        unreadable.mkdir()
+        (unreadable / "CTestTestfile.cmake").write_text('include("/no/such/file.cmake")\n')
+        with self.assertRaises(subprocess.CalledProcessError):
+            list_tests(unreadable, None, None)
 
     def test_tests_without_scheduling_properties_may_run_beside_any_other(self) -> None:
         self.assertEqual(scheduling(self.build_dir), {"sample_tests": Scheduling(), "other_tests": Scheduling()})

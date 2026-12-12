@@ -10,6 +10,7 @@ from strain.build import (
     CompileCommand,
     CompilationDatabase,
     CompilerIdentity,
+    OtherPrograms,
     Target,
     build,
     build_command,
@@ -245,6 +246,15 @@ class ProgramsRunTest(unittest.TestCase):
     def test_a_program_that_wrote_no_data_did_not_run(self) -> None:
         self.assertEqual(self.run_by("driver", "driver.dir/driver.cpp.gcda"), [])
 
+    def test_what_each_test_ran_is_remembered_without_its_own_program(self) -> None:
+        programs = OtherPrograms(self.TARGETS)
+        data_files = [Path("/build/CMakeFiles") / name for name in ("driver.dir/a.gcda", "helper.dir/b.gcda")]
+
+        programs.remember("drives_helper", self.TARGETS["driver"], data_files)
+        programs.remember("unit", self.TARGETS["unit_tests"], [Path("/build/CMakeFiles/unit_tests.dir/a.gcda")])
+
+        self.assertEqual(programs.by_test, {"drives_helper": ["helper"], "unit": []})
+
     def test_a_test_without_a_target_names_every_program_it_ran(self) -> None:
         self.assertEqual(
             self.run_by(None, "driver.dir/driver.cpp.gcda", "helper.dir/main.cpp.gcda"), ["driver", "helper"]
@@ -291,6 +301,21 @@ class TargetBuildTest(unittest.TestCase):
         artifacts = target_artifacts(self.build_dir)
         compiled = artifacts[self.build_dir / "libsample.a"].objects / "src" / "sample.cpp.o"
         self.assertTrue(compiled.is_file(), compiled)
+
+    def test_a_target_of_a_subdirectory_has_its_object_files_under_that_folder_of_the_build(self) -> None:
+        source_dir, build_dir = self.build_dir / "nested", self.build_dir / "nested-build"
+        (source_dir / "tools").mkdir(parents=True)
+        (source_dir / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.16)\nproject(nested CXX)\nadd_subdirectory(tools)\n"
+        )
+        (source_dir / "tools" / "CMakeLists.txt").write_text("add_executable(helper helper.cpp)\n")
+        (source_dir / "tools" / "helper.cpp").write_text("int main() {}\n")
+        subprocess.run(["cmake", "-S", str(source_dir), "-B", str(build_dir)], check=True, capture_output=True)
+        self.assertTrue(build(build_dir, "helper"))
+
+        helper = target_artifacts(build_dir)[build_dir / "tools" / "helper"]
+
+        self.assertTrue((helper.objects / "helper.cpp.o").is_file(), helper.objects)
 
     def test_building_a_target_leaves_other_targets_alone(self) -> None:
         self.assertTrue(build(self.build_dir, "sample_tests"))

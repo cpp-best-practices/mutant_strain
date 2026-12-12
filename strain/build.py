@@ -199,7 +199,7 @@ class Target:
 
 def _target_from_details(details: Mapping[str, Any], source_dir: Path, build_dir: Path) -> Target:
     sources = frozenset((source_dir / source["path"]).resolve() for source in details.get("sources", []))
-    folder = (build_dir / details.get("paths", {}).get("build", ".")).resolve()
+    folder = (build_dir / details["paths"]["build"]).resolve()
     return Target(
         details["name"],
         sources,

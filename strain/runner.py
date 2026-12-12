@@ -543,7 +543,7 @@ class Runner:
         rebuild everything when one of them has no target."""
         targets: list[str | None] = []
         for test in tests:
-            targets += [self.target_for(test), *self.other_programs.by_test.get(test, ())]
+            targets += [self.target_for(test), *self.other_programs.by_test[test]]
         return [None] if None in targets else list(dict.fromkeys(targets))
 
     def coverage_of(self, test: str) -> dict[Path, FileCoverage]:
