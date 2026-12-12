@@ -101,4 +101,5 @@ also_copy = [
     "requirements-fuzz.in",
     "requirements-fuzz.txt",
     "tests/fixtures/",
+    "tools/",
 ]

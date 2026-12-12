@@ -99,22 +99,35 @@ jobs:
           python -m pip install --require-hashes -r requirements-ci.txt
           python -m pip install --no-deps --no-build-isolation -e .
 
-      - name: Choose the changed modules to mutate
+      - name: Choose the mutants of the changed functions
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          changed=$(git diff --name-only "$BASE...HEAD" -- 'strain/*.py')
-          modules=$(printf '%s\n' "$changed" | sed -n 's|^strain/\(.*\)\.py$|strain.\1.*|p' | tr '\n' ' ')
-          echo "MUTANTS=$modules" >> "$GITHUB_ENV"
+          python tools/changed_mutants.py "$BASE" > patterns.txt
+          cat patterns.txt
+          echo "FUNCTIONS=$(wc -l < patterns.txt)" >> "$GITHUB_ENV"
 
-      - name: Mutation test the changed modules
-        if: env.MUTANTS != ''
+      # A change to many functions can hold more mutants than the job has time for: the run is stopped after 90
+      # minutes and the report below covers the mutants it reached. mutmut does not say that it was stopped (it ends
+      # with a kill status), so the time the step took does.
+      - name: Mutation test the changed functions
+        if: env.FUNCTIONS != '0'
+        shell: bash # adds -o pipefail, so the status is mutmut's and not that of tee
         run: |
-          # shellcheck disable=SC2086 # MUTANTS is a list of mutant name patterns, one word each
-          mutmut run $MUTANTS
+          mapfile -t patterns < patterns.txt
+          budget=$((90 * 60))
+          status=0
+          timeout --signal=INT --kill-after=5m "$budget" mutmut run "${patterns[@]}" 2>&1 | tee mutmut.log || status=$?
+          if grep -q 'Filtered for specific mutants, but nothing matches' mutmut.log; then
+            echo "::notice::mutmut finds nothing to mutate in the changed functions"
+          elif [ "$status" -ne 0 ] && [ "$SECONDS" -ge "$budget" ]; then
+            echo "::warning::mutation testing ran out of time, so the report leaves out the mutants it did not reach"
+          elif [ "$status" -ne 0 ]; then
+            exit "$status"
+          fi
 
       - name: Report the surviving mutants
-        if: env.MUTANTS != ''
+        if: env.FUNCTIONS != '0'
         run: |
           mutmut results | grep -v ': not checked$' > survivors.txt || true
           {
