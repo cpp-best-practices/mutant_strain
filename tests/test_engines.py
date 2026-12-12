@@ -178,6 +178,20 @@ class CppcheckParseFailureTest(unittest.TestCase):
             ],
         )
 
+    def test_an_error_directive_that_stops_the_only_configuration_is_a_failure(self) -> None:
+        # cppcheck 2.19 says this only when the file reaches `#error` read alone; a configuration that reaches one
+        # among others is left out without a word.
+        stderr = '3\tpreprocessorErrorDirective\t#error "headers of different versions are mixed"\n'
+        self.assertEqual(
+            cppcheck_engine.parse_failures(stderr),
+            ['line 3: #error "headers of different versions are mixed" [preprocessorErrorDirective]'],
+        )
+
+    def test_a_dump_without_a_configuration_is_a_source_without_code(self) -> None:
+        # What cppcheck 2.19 writes for an empty file, comments alone or a lone include guard: not a failure.
+        dump = '<?xml version="1.0"?>\n<dumps language="cpp">\n<rawtokens/>\n</dumps>\n'
+        self.assertEqual(cppcheck_engine.sites_from_dump(dump, "// nothing to mutate\n"), [])
+
     def test_findings_alone_are_not_failures(self) -> None:
         self.assertEqual(cppcheck_engine.parse_failures(CPPCHECK_STDERR.splitlines(keepends=True)[0]), [])
 
