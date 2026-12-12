@@ -2,7 +2,7 @@
 #   pip-compile --generate-hashes --allow-unsafe --strip-extras requirements-ci.in
 # Validates .github/dependabot.yml against its published schema.
 check-jsonschema
-coverage>=7.17.3
+coverage>=7.18.0
 lizard
 mutmut
 mypy
