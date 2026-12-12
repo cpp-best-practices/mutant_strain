@@ -1,6 +1,12 @@
+import os
+import shutil
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
+from unittest import mock
 
-from strain.git import parse_changed_lines
+from strain.git import parse_changed_lines, unusable
 
 DIFF = """\
 diff --git a/src/math.cpp b/src/math.cpp
@@ -38,6 +44,48 @@ class ParseChangedLinesTest(unittest.TestCase):
             parse_changed_lines(DIFF),
             {"src/math.cpp": {4, 5, 12}, "src/new.cpp": {1, 2, 3}},
         )
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class UnusableTest(unittest.TestCase):
+    """Why git cannot answer for a folder and the commands that put it right, before any git command fails on it."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        # The folder is no repository even when the temporary folder is inside one.
+        ceiling = mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": str(self.root.parent)})
+        ceiling.start()
+        self.addCleanup(ceiling.stop)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def git(self, *arguments: str) -> None:
+        identity = ("-c", "user.name=strain", "-c", "user.email=strain@example.com")
+        subprocess.run(["git", *identity, *arguments], cwd=self.root, check=True, capture_output=True)
+
+    def test_a_folder_that_is_no_repository(self) -> None:
+        self.assertEqual(
+            unusable(self.root),
+            (f"{self.root} is not a git repository", "git init && git add -A && git commit -m baseline"),
+        )
+
+    def test_a_repository_without_a_commit(self) -> None:
+        self.git("init", "--quiet")
+        self.assertEqual(
+            unusable(self.root),
+            (f"the git repository of {self.root} has no commit yet", "git add -A && git commit -m baseline"),
+        )
+
+    def test_a_repository_with_a_commit_is_usable(self) -> None:
+        self.git("init", "--quiet")
+        self.git("commit", "--quiet", "--allow-empty", "--message", "baseline")
+        self.assertIsNone(unusable(self.root))
+
+    def test_git_missing_from_path(self) -> None:
+        with mock.patch.dict(os.environ, {"PATH": str(self.root)}):
+            self.assertEqual(unusable(self.root), ("git is not on PATH", ""))
 
 
 if __name__ == "__main__":
