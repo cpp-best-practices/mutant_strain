@@ -29,6 +29,34 @@ class JournalTest(unittest.TestCase):
                 raise KeyboardInterrupt
         self.assertEqual(self.source.read_bytes(), b"int f() { return 1 + 2; }\n")
 
+    def journal_interrupted_during_the_restore(self) -> Journal:
+        """A journal whose second write, the one that restores the original, is interrupted the first time."""
+        writes: list[None] = []
+
+        def interrupt_the_restore_once() -> None:
+            writes.append(None)
+            if len(writes) == 2:
+                raise KeyboardInterrupt
+
+        return Journal(self.root / "journal", interrupt_the_restore_once)
+
+    def test_file_is_restored_when_the_restore_itself_is_interrupted(self) -> None:
+        journal = self.journal_interrupted_during_the_restore()
+        with self.assertRaises(KeyboardInterrupt):
+            with journal.mutated(self.source, b"broken"):
+                pass
+        self.assertEqual(self.source.read_bytes(), b"int f() { return 1 + 2; }\n")
+        self.assertEqual(list((self.root / "journal").iterdir()), [])
+
+    def test_file_is_restored_on_a_second_keyboard_interrupt(self) -> None:
+        # Ctrl-C twice, or `timeout`, which signals the process and then its whole group.
+        journal = self.journal_interrupted_during_the_restore()
+        with self.assertRaises(KeyboardInterrupt):
+            with journal.mutated(self.source, b"broken"):
+                raise KeyboardInterrupt
+        self.assertEqual(self.source.read_bytes(), b"int f() { return 1 + 2; }\n")
+        self.assertEqual(list((self.root / "journal").iterdir()), [])
+
     def test_recover_restores_files_left_by_a_crashed_run(self) -> None:
         crashed = self.journal.mutated(self.source, b"left over")
         crashed.__enter__()
