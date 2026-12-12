@@ -398,6 +398,7 @@ class RunHeader(Static):
 
     def on_click(self, event: events.Click) -> None:
         if event.y == 0 and event.x in self.safety_columns:
+            # Textual types `app` as its own App; this widget is only ever mounted in a StrainApp.
             self.app.show_safety_nets()  # type: ignore[attr-defined]
 
 
@@ -410,6 +411,7 @@ class MutationMap(Widget):
     DEFAULT_CSS = "MutationMap { height: 1; }"
 
     def __init__(self, state: LiveState, **kwargs: object) -> None:
+        # The keyword arguments are Widget's own (id, classes), passed through without repeating their types.
         super().__init__(**kwargs)  # type: ignore[arg-type]
         self.state = state
 
@@ -455,6 +457,7 @@ class MutationMap(Widget):
     def on_click(self, event: events.Click) -> None:
         index = self.index_at(event.x)
         if index is not None:
+            # Textual types `app` as its own App; this widget is only ever mounted in a StrainApp.
             self.app.show_queue_entry(index)  # type: ignore[attr-defined]
 
 
@@ -462,6 +465,7 @@ class CodeView(Static):
     """The mutant under the queue cursor, as a highlighted diff that grows with the panel."""
 
     def __init__(self, **kwargs: object) -> None:
+        # The keyword arguments are Widget's own (id, classes), passed through without repeating their types.
         super().__init__(**kwargs)  # type: ignore[arg-type]
         self.shown: tuple[str, Mutant] | None = None
 

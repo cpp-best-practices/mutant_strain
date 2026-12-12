@@ -1,5 +1,7 @@
 import re
+import tomllib
 import unittest
+from typing import Any
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -16,6 +18,10 @@ def workflow_text() -> str:
     return WORKFLOW.read_text(encoding="utf-8")
 
 
+def pyproject() -> dict[str, Any]:
+    return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+
+
 def job(name: str) -> str:
     """The workflow's text of the job with the id `name`."""
     match = re.search(rf"(?ms)^  {re.escape(name)}:\n(.*?)(?=^  \S|\Z)", workflow_text())
@@ -26,6 +32,16 @@ def job(name: str) -> str:
 def pinned_packages(locks: list[str]) -> set[str]:
     """The packages that the lock files named `locks` pin to one version with a hash."""
     return {name for lock in locks for name in PINNED_WITH_A_HASH.findall((ROOT / lock).read_text(encoding="utf-8"))}
+
+
+def unexplained_suppressions(path: Path) -> list[str]:
+    """The `type: ignore` comments in `path` that no comment on the line above explains."""
+    lines = path.read_text(encoding="utf-8").splitlines()
+    return [
+        f"{path.name}:{number}"
+        for number, line in enumerate(lines[1:], start=2)
+        if "# type: ignore[" in line and not lines[number - 2].lstrip().startswith("#")
+    ]
 
 
 def requirements(path: Path) -> list[str]:
@@ -158,6 +174,28 @@ class ProjectValidatorFindingsTest(unittest.TestCase):
         scorecard = WORKFLOWS / "scorecard.yml"
         self.assertTrue(scorecard.is_file())
         self.assertIn("publish_results: true", scorecard.read_text(encoding="utf-8"))
+
+    def test_ci_checks_that_the_images_decode(self) -> None:
+        self.assertRegex(workflow_text(), r"git ls-files -z '\*\.png' \| xargs -0 [^\n]*\bpngcheck\b")
+
+    def test_ci_fails_when_coverage_falls(self) -> None:
+        self.assertGreater(pyproject()["tool"]["coverage"].get("report", {}).get("fail_under", 0), 0)
+
+    def test_ci_type_checks_every_folder_of_python_code(self) -> None:
+        folders = {path.parent.name for path in ROOT.glob("[!.]*/*.py")}
+        self.assertLessEqual(folders, set(pyproject()["tool"]["mypy"]["files"]))
+
+    def test_coverage_is_measured_on_the_tools_too(self) -> None:
+        self.assertLessEqual({"strain", "tools"}, set(pyproject()["tool"]["coverage"]["run"]["source"]))
+
+    def test_every_type_check_suppression_says_why(self) -> None:
+        sources = sorted(path for folder in ("strain", "fuzz", "tools") for path in (ROOT / folder).glob("*.py"))
+        self.assertEqual([each for source in sources for each in unexplained_suppressions(source)], [])
+
+    def test_ci_validates_the_files_that_have_a_published_schema(self) -> None:
+        checks = job("schema-validation")
+        self.assertIn("check-jsonschema --builtin-schema vendor.dependabot .github/dependabot.yml", checks)
+        self.assertIn("validate-pyproject pyproject.toml", checks)
 
     def test_ci_runs_the_atheris_fuzz_target(self) -> None:
         target = ROOT / "fuzz" / "fuzz_mutators.py"

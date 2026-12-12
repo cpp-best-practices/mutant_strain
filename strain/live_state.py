@@ -277,6 +277,7 @@ class LiveState:
         """`compute()`, kept until the next result arrives; the TUI redraws far more often than results come."""
         if name not in self._derived:
             self._derived[name] = compute()
+        # The cache holds every name's value as an object; this one is what `compute` returned for `name`.
         return self._derived[name]  # type: ignore[return-value]
 
     def survivors(self) -> list[CombinedResult]:

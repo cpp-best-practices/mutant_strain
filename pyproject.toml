@@ -58,16 +58,28 @@ ignore = ["S603", "S607"]
 
 [tool.coverage.run]
 branch = true
-source = ["strain"]
+source = ["strain", "tools"]
+
+[tool.coverage.report]
+# Statements and branches together. CI measured 90% when this was set: 93.5% of strain, and tools/ui_snapshot.py has
+# no tests. Raise it as the tests grow.
+# coverage rounds the total to `precision` before it compares, so without it 88.5% would pass a threshold of 89.
+fail_under = 89
+precision = 2
 
 [tool.mypy]
 strict = true
-files = ["strain", "tests", "fuzz"]
+files = ["strain", "tests", "fuzz", "tools"]
 exclude = ["^tests/fixtures/"]
 
 [[tool.mypy.overrides]]
 # The tree-sitter engine is an optional extra, which CI does not install for the type checker.
 module = ["tree_sitter", "tree_sitter_cpp"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# What tools/ui_snapshot.py draws with is the optional ui-snapshot extra, which CI does not install either.
+module = ["pyte", "PIL"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
