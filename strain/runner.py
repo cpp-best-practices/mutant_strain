@@ -92,6 +92,11 @@ SOURCE_ENCODING = "utf-8"
 SOURCE_ERRORS = "surrogateescape"
 
 
+def needs_git(problem: str, remedy: str) -> str:
+    needed = f"{problem}; {NAME} checks with git that the working tree is clean before it edits source files"
+    return f"{needed}. Run `{remedy}` there first" if remedy else needed
+
+
 class StrainError(Exception):
     """A problem that stops the run before or between tests."""
 
@@ -309,6 +314,9 @@ class Runner:
         self.console.heading("Preparing")
         for path in self.journal.recover():
             self.console.warn(f"restored {path} from an interrupted run")
+        unusable = git.unusable(self.source_dir)
+        if unusable is not None:
+            raise StrainError(needs_git(*unusable))
         if not git.is_clean(self.source_dir):
             raise StrainError(f"{NAME} needs a clean working tree: commit or stash the changes in {self.source_dir}")
         self.console.step("working tree is clean")

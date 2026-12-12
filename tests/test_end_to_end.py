@@ -789,6 +789,17 @@ class EndToEndTest(unittest.TestCase):
         self.assertRegex(stdout, r"static assertion failed[^\n]*, known from the cache")
         self.assertIn("rejected by -fsyntax-only, known from the cache", stdout)
 
+    def test_a_source_folder_that_is_no_git_repository_is_refused_with_what_to_do(self) -> None:
+        run_checked("cmake", "-S", self.root, "-B", self.build_dir, cwd=self.root)
+
+        with mock.patch.dict("os.environ", {"GIT_CEILING_DIRECTORIES": str(self.tmp)}):
+            exit_code, _, stderr = run_strain("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir))
+
+        self.assertEqual(exit_code, 2)
+        self.assertIn(f"{self.root.resolve()} is not a git repository", stderr)
+        self.assertIn("Run `git init && git add -A && git commit -m baseline` there first", stderr)
+        self.assertNotIn("returned non-zero exit status", stderr)
+
     def test_dirty_working_tree_is_refused(self) -> None:
         configure_project(self.root, self.build_dir)
         (self.root / "src" / "sample.cpp").write_text("// local edit\n")
