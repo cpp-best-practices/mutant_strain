@@ -78,4 +78,15 @@ ignore_missing_imports = true
 [tool.mutmut]
 source_paths = ["strain/"]
 pytest_add_cli_args_test_selection = ["tests/"]
-also_copy = [".github/", "LICENSE.txt", "README.md", "SECURITY.md", "fuzz/", "tests/fixtures/"]
+also_copy = [
+    ".github/",
+    "LICENSE.txt",
+    "README.md",
+    "SECURITY.md",
+    "fuzz/",
+    "requirements-ci.in",
+    "requirements-ci.txt",
+    "requirements-fuzz.in",
+    "requirements-fuzz.txt",
+    "tests/fixtures/",
+]
