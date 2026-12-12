@@ -142,8 +142,12 @@ class GcovCoverage:
         identity = None if version_text is None else gcov_identity(version_text)
         return identity is not None and identity.id == "Clang"
 
+    def data_files(self) -> list[Path]:
+        """What the instrumented code has written since the last reset, one file for each object file that ran."""
+        return sorted(self.build_dir.rglob("*.gcda"))
+
     def reset(self) -> None:
-        for data_file in self.build_dir.rglob("*.gcda"):
+        for data_file in self.data_files():
             data_file.unlink()
 
     def reports(self, data_file: Path) -> list[Any]:
@@ -155,7 +159,7 @@ class GcovCoverage:
 
     def collect(self) -> dict[Path, FileCoverage]:
         coverage: dict[Path, FileCoverage] = {}
-        for data_file in sorted(self.build_dir.rglob("*.gcda")):
+        for data_file in self.data_files():
             for report in self.reports(data_file):
                 merge_gcov_json(coverage, report)
         return coverage
