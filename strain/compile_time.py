@@ -19,9 +19,12 @@ CLOSING_GROUPS = frozenset({")", "]"})
 ERROR_MESSAGE = re.compile(r"\berror: (.*)")
 COLOR_ESCAPE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # What GCC and Clang say when a static_assert or a constant evaluation fails, rather than when code is invalid.
+# The second line holds what GCC adds, as an error of its own, to say why an evaluation could not go on.
 CONSTANT_EVALUATION_FAILURE = re.compile(
     r"static assertion failed|static_assert failed|non-constant condition for static assertion"
-    r"|is not a constant expression|must be initialized by a constant expression"
+    r"|is not an? (?:integral )?constant expression|must be initialized by a constant expression"
+    r"|array subscript value .* is outside the bounds of array|dereferencing a null pointer"
+    r"|call to non-\W?constexpr\W? function"
 )
 
 
