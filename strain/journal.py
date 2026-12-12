@@ -40,8 +40,25 @@ class Journal:
             self._write(path, content)
             yield
         finally:
-            self._write(path, original)
-            entry.unlink(missing_ok=True)
+            self._restore(path, original, entry)
+
+    def _restore(self, path: Path, original: bytes, entry: Path) -> None:
+        """Puts `original` back however often an interrupt cuts the attempt short, then passes the last one on.
+
+        The write waits on `before_write`, up to a second in a run. An interrupt that arrives meanwhile (a second
+        Ctrl-C, the second signal of `timeout`, or the first one when the mutant had just been judged) must not
+        leave the mutant in the source tree.
+        """
+        interrupt: KeyboardInterrupt | None = None
+        while True:
+            try:
+                self._write(path, original)
+                entry.unlink(missing_ok=True)
+                break
+            except KeyboardInterrupt as again:
+                interrupt = again
+        if interrupt is not None:
+            raise interrupt
 
     def _write(self, path: Path, content: bytes) -> None:
         self.before_write()
