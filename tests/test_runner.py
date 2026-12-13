@@ -418,6 +418,17 @@ class BuildRunsCodeTest(unittest.TestCase):
         [message] = self.console.warn.call_args.args
         self.assertIn("as one of its steps (checks, more_checks), and", message)
 
+    def test_a_build_that_a_sanitizer_report_is_in_is_a_kill_by_the_sanitizer_whatever_was_written(self) -> None:
+        # A program that a signal ends, as dividing by zero does on x86, never gets to write its coverage data, so
+        # which program it was is not known.
+        self.runner.other_programs = OtherPrograms({})
+        output = "sample.cpp:13:49: runtime error: division by zero\nninja: build stopped: subcommand failed.\n"
+        self.assertEqual(
+            self.runner.detected_by_the_build(output, []),
+            Outcome(MutantState.KILLED_BY_SANITIZER, detail="a step of the build failed"),
+        )
+        self.console.warn.assert_called_once()
+
     def test_a_build_that_fails_with_no_coverage_data_written_and_no_sanitizer_report_just_does_not_build(self) -> None:
         self.assertIsNone(self.runner.detected_by_the_build("ninja: build stopped: subcommand failed.\n", []))
         self.console.warn.assert_not_called()
