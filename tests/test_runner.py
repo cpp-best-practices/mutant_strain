@@ -11,6 +11,7 @@ from unittest import mock
 
 from strain.estimate import BuildTimes, Order
 from strain.mutators import Engine, Mutant, Suppressions
+from strain.operator_sites import EngineError
 from strain.results import CombinedResult, MutantResult, MutantState, SurvivorKind
 from strain.build import (
     BuildClock,
@@ -33,6 +34,7 @@ from strain.runner import (
     PlannedMutant,
     Runner,
     RunOptions,
+    SourceFile,
     Strategy,
     StrainError,
     batches,
@@ -360,6 +362,28 @@ class BannerTest(unittest.TestCase):
                 mock.call("reports", "out", 7),
             ],
         )
+
+
+class FindSitesTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.runner.engine = Engine.CPPCHECK
+        self.source = SourceFile(
+            Path("/work/src/a.cpp"), "src/a.cpp", "bool f(int a) { return a < 1; }", FileCoverage()
+        )
+
+    def test_the_engine_of_the_run_is_given_the_text_of_the_source(self) -> None:
+        with mock.patch("strain.runner.operator_sites", return_value=mock.sentinel.sites) as operator_sites:
+            self.assertIs(self.runner.find_sites(self.source), mock.sentinel.sites)
+        operator_sites.assert_called_once_with(Engine.CPPCHECK, self.source.text)
+
+    def test_a_source_the_engine_cannot_parse_is_named_with_the_way_around_it(self) -> None:
+        cannot_parse = EngineError("cppcheck cannot parse it, line 3")
+        with mock.patch("strain.runner.operator_sites", side_effect=cannot_parse):
+            with self.assertRaises(StrainError) as refused:
+                self.runner.find_sites(self.source)
+        self.assertEqual(str(refused.exception), "src/a.cpp: cppcheck cannot parse it, line 3, or pass --engine lexer")
+        self.assertIs(refused.exception.__cause__, cannot_parse)
 
 
 class RunTestsTest(unittest.TestCase):

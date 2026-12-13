@@ -35,8 +35,8 @@ strain changes your code in small ways (`<` becomes `<=`, `&&` becomes `||`) and
 - GCC with the `gcov` of the same major version, or Clang with a `gcov` that runs `llvm-cov gcov` (see [Clang](#clang))
 - Linux, where it is developed and has run real projects. CI also runs the test suite on macOS. Windows is untested.
 - Optional:
-  - `cppcheck`: the engine `--engine auto` picks first
-  - `tree-sitter`: the engine it picks next (pip, the `tree-sitter` extra)
+  - `tree-sitter`: the engine `--engine auto` picks when it is installed (pip, the `tree-sitter` extra)
+  - `cppcheck`: for `--engine cppcheck`
   - `textual`: the live TUI, `--ui live` (pip, the `ui` extra)
 
 ## Install
@@ -50,6 +50,9 @@ pip install "git+https://github.com/cpp-best-practices/mutant_strain"   # core
 pip install "mutant-strain[ui] @ git+https://github.com/cpp-best-practices/mutant_strain"
 pip install "mutant-strain[tree-sitter,ui] @ git+https://github.com/cpp-best-practices/mutant_strain"
 ```
+
+The `tree-sitter` extra is worth having: it is the engine `--engine auto` prefers, and far fewer of its mutants fail to
+compile than of the built-in lexer's ([What is mutated](#what-is-mutated)).
 
 `mutant_strain --version` prints the version and, for a copy from git, its commit, as in `mutant_strain 0.1.0 (e18941d)`.
 Every run starts its output with the same line, so a log or a bug report names what wrote it.
@@ -256,9 +259,19 @@ not matched by `exclude`, and not [test code](#configuration).
 | `aor` | `+` `-` `*` `/` `%` | `+` ↔ `-`, `*` ↔ `/`, `%` → `*` |
 | `asr` | `+=` `-=` `*=` `/=` | `+=` ↔ `-=`, `*=` ↔ `/=` |
 
-Three engines find the operators. `--engine auto` takes the first that is installed, `cppcheck`, `tree-sitter` or
-`lexer`, and for a file that engine cannot parse, the next one. None of them resolves types, so some mutants are not
-valid code: those are `compile_error`, and outside the score.
+Three engines find the operators, and the choice does not change the outcome of a mutant, only which mutants there
+are:
+
+| Engine | Needs | Of the mutants that compile, it finds | Of its mutants, do not compile |
+| --- | --- | --- | --- |
+| `tree-sitter` | the `tree-sitter` extra | 99.6% | 3.8% |
+| `lexer` | nothing | 100% | 12.9% |
+| `cppcheck` | `cppcheck` on `PATH` | 81.6% | 5.7% |
+
+The figures are from [a comparison on five projects](https://github.com/cpp-best-practices/mutant_strain/issues/99).
+`--engine auto` takes `tree-sitter` when it is installed and the `lexer` otherwise. `cppcheck` is for those who ask for
+it: it stops the run at a file it cannot parse, which was a third of the files of ten projects. None of the engines
+resolves types, so some mutants are not valid code: those are `compile_error`, and outside the score.
 
 `constexpr` and `consteval` functions that only the compiler evaluates run no line, so no test "executes" them. strain
 finds them in the files the test programs are compiled from, lists their lines as not mutated, and mutates them with
@@ -334,7 +347,7 @@ mutant_strain run --safety-nets=warn
 | `--order {cost,source}` | `cost` | Cost (the mutants with the cheapest tests and builds first) or source (by file and offset) |
 | `--compile-time` |  | Also mutate constexpr and consteval code no test executes, in every file a test program is compiled from; a failed static_assert kills the mutant |
 | `--no-build-cache` |  | Forget mutants earlier runs at this commit found to break the build, and do not remember new ones |
-| `--engine {auto,cppcheck,tree-sitter,lexer}` | `auto` | Mutation engine: auto (the best installed), cppcheck, tree-sitter or lexer |
+| `--engine {auto,cppcheck,tree-sitter,lexer}` | `auto` | Mutation engine: auto (tree-sitter when it is installed, the lexer otherwise), cppcheck, tree-sitter or lexer |
 | `--coverage {auto,gcov}` | `auto` | Coverage backend: gcov, which is also what auto picks; a Clang build needs a gcov that runs llvm-cov gcov |
 | `--ui {auto,live,log,json}` | `auto` | Console output: auto (live progress and color on a terminal), live (full-screen TUI; needs mutant_strain[ui]), log (plain lines) or json (events) |
 | `--safety-nets {error,warn,ignore}` |  | One level for every safety net, in place of its default and of what strain.toml says |
@@ -420,8 +433,8 @@ jobs:
           python-version: "3.13"
       - name: Install
         run: |
-          sudo apt-get update && sudo apt-get install -y ninja-build cppcheck
-          pip install "git+https://github.com/cpp-best-practices/mutant_strain"
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          pip install "mutant-strain[tree-sitter] @ git+https://github.com/cpp-best-practices/mutant_strain"
       - name: Configure a build for strain
         run: |
           cmake -S . -B build-strain -G Ninja \
@@ -456,7 +469,7 @@ mutant was generated.
 
 | Part | Options |
 | --- | --- |
-| Mutation engine | `cppcheck`, `tree-sitter`, `lexer` |
+| Mutation engine | `tree-sitter`, `lexer`, `cppcheck` |
 | Coverage | `gcov`: GCC's own, or `llvm-cov gcov` for Clang |
 | Strategy | `per-test`, `per-mutant` |
 | UI | `live`, `log`, `json` |

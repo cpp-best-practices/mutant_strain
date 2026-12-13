@@ -13,7 +13,7 @@ from pathlib import Path
 from strain import cppcheck_engine, tree_sitter_engine
 from strain.cli import main
 from strain.console import Console
-from strain.mutators import Engine, fallback_engine
+from strain.mutators import Engine
 from strain.coverage import LineCoverage
 from strain.results import MutantResult, MutantState
 from strain.runner import Runner, RunOptions, StrainError, run
@@ -471,18 +471,16 @@ class EndToEndTest(unittest.TestCase):
             *more,
         )
 
-    @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
-    def test_auto_engine_falls_back_for_a_source_cppcheck_cannot_parse(self) -> None:
+    def test_auto_engine_mutates_a_source_cppcheck_cannot_parse_without_a_word_of_cppcheck(self) -> None:
         self.use_a_macro_cppcheck_cannot_expand()
-        fallback = fallback_engine(Engine.CPPCHECK)
+        engine = Engine.TREE_SITTER if tree_sitter_engine.is_available() else Engine.LEXER
 
         exit_code, stdout, stderr = self.run_sample_tests("auto")
 
         self.assertEqual(exit_code, 0, stdout + stderr)
-        self.assertIn("✓ mutation engine: cppcheck", stdout)
-        self.assertIn("src/sample.cpp: cppcheck cannot parse it, line 22:", stderr)
-        self.assertIn(f"[unknownMacro]; using the {fallback} engine for this file", stderr)
-        self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES if fallback is Engine.LEXER else PARSED_STATES)
+        self.assertIn(f"✓ mutation engine: {engine}", stdout)
+        self.assertNotIn("cppcheck", stdout + stderr)
+        self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES if engine is Engine.LEXER else PARSED_STATES)
 
     @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
     def test_cppcheck_engine_stops_at_a_source_it_cannot_parse(self) -> None:

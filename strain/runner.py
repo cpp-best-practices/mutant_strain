@@ -55,7 +55,6 @@ from .mutators import (
     Suppressions,
     apply_mutant,
     describe_mutant,
-    fallback_engine,
     mutants_at,
     operator_sites,
     resolve_engine,
@@ -595,15 +594,11 @@ class Runner:
         return self.sites[source.relative]
 
     def find_sites(self, source: SourceFile) -> list[OperatorSite]:
-        """The engine's sites; under `--engine auto`, a source it cannot parse goes to the next installed engine."""
+        """The engine's sites in `source`; only cppcheck, which `auto` never picks, can fail to parse one."""
         try:
             return operator_sites(self.engine, source.text)
         except EngineError as error:
-            fallback = fallback_engine(self.engine) if self.options.engine is Engine.AUTO else None
-            if fallback is None:
-                raise StrainError(f"{source.relative}: {error}, or pass --engine lexer") from error
-            self.console.warn(f"{source.relative}: {error}; using the {fallback} engine for this file")
-            return operator_sites(fallback, source.text)
+            raise StrainError(f"{source.relative}: {error}, or pass --engine lexer") from error
 
     def in_scope(self, source: SourceFile, lines: set[int]) -> set[int]:
         """`lines` restricted to the lines changed since `--since`, if given."""
