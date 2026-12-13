@@ -9,16 +9,16 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
-def _nothing() -> None:
+def _nothing(path: Path) -> None:
     pass
 
 
 class Journal:
-    """Calls `before_write` before every write to a source, so the caller can order the write after a build."""
+    """Calls `after_write` with every source it has written, so the caller can order the write after a build."""
 
-    def __init__(self, directory: Path, before_write: Callable[[], None] = _nothing) -> None:
+    def __init__(self, directory: Path, after_write: Callable[[Path], None] = _nothing) -> None:
         self.directory = directory
-        self.before_write = before_write
+        self.after_write = after_write
 
     def recover(self) -> list[Path]:
         if not self.directory.is_dir():
@@ -45,9 +45,9 @@ class Journal:
     def _restore(self, path: Path, original: bytes, entry: Path) -> None:
         """Puts `original` back however often an interrupt cuts the attempt short, then passes the last one on.
 
-        The write waits on `before_write`, up to a second in a run. An interrupt that arrives meanwhile (a second
-        Ctrl-C, the second signal of `timeout`, or the first one when the mutant had just been judged) must not
-        leave the mutant in the source tree.
+        `after_write` can wait, up to a second in a run. An interrupt that arrives meanwhile (a second Ctrl-C, the
+        second signal of `timeout`, or the first one when the mutant had just been judged) must not leave the
+        mutant in the source tree.
         """
         interrupt: KeyboardInterrupt | None = None
         while True:
@@ -61,8 +61,8 @@ class Journal:
             raise interrupt
 
     def _write(self, path: Path, content: bytes) -> None:
-        self.before_write()
         path.write_bytes(content)
+        self.after_write(path)
 
     def _record(self, path: Path, original: bytes) -> Path:
         self.directory.mkdir(parents=True, exist_ok=True)

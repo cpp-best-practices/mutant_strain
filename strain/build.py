@@ -190,28 +190,74 @@ def build(
     return process.returncode == 0
 
 
-# Make decides what to rebuild by comparing modification times, and the make macOS ships (GNU make 3.81) and some
-# file systems keep only whole seconds of them. The margin covers file systems that stamp with a clock a tick behind.
-TIMESTAMP_RESOLUTION_SECONDS = 1.0
-TIMESTAMP_MARGIN_SECONDS = 0.05
+# How long until a source that is not yet newer than the last build is stamped again.
+STAMP_POLL_SECONDS = 0.001
+
+
+def nanoseconds(path: Path) -> int:
+    """When `path` was last written, as finely as the file system keeps it."""
+    return path.stat().st_mtime_ns
+
+
+def whole_seconds(path: Path) -> int:
+    """When `path` was last written, in whole seconds: all that the make macOS ships (GNU make 3.81) compares."""
+    return int(path.stat().st_mtime)
+
+
+NINJA_VERSION = re.compile(r"(\d+)\.(\d+)")
+# Ninja compares the times of files to the nanosecond since this version, and in whole seconds before it.
+FIRST_NINJA_WITH_FINE_TIMES = (1, 9)
+
+
+def ninja_version(program: str) -> tuple[int, int] | None:
+    """The version of the Ninja at `program`, or None when it cannot be run or names none."""
+    try:
+        said = subprocess.run([program, "--version"], capture_output=True, text=True, check=False).stdout
+    except OSError:
+        return None
+    version = NINJA_VERSION.match(said)
+    return None if version is None else (int(version[1]), int(version[2]))
+
+
+def stamp_for(cache: Mapping[str, str]) -> Callable[[Path], int]:
+    """How the build tool of the build folder with the entries `cache` reads the time of a file.
+
+    Any tool but a Ninja that is known to compare more finely is taken to compare whole seconds.
+    """
+    program = cache.get("CMAKE_MAKE_PROGRAM")
+    if not uses_ninja(cache) or program is None:
+        return whole_seconds
+    version = ninja_version(program)
+    return nanoseconds if version is not None and version >= FIRST_NINJA_WITH_FINE_TIMES else whole_seconds
 
 
 class BuildClock:
-    """Orders source writes after the last build, so a build never mistakes a changed source for an up-to-date one.
+    """Makes a source that is written after a build newer than everything the build made.
 
-    A source written in the same second its object was built looks no newer than the object to a make that compares
-    whole seconds, which then skips the rebuild and runs the previous mutant's binary.
+    A build tool rebuilds what is older than its sources. A source that is written right after a build can get the
+    same time as the build's output: file systems stamp in ticks, and some build tools compare whole seconds. The
+    tool then skips the rebuild, and the tests run the previous mutant's binary.
+
+    So each build leaves a `mark`, a file written once the build is done, and a source is stamped again until its
+    time, as `stamp` reads it, is later than the mark's. Both times come from the file system, so this holds
+    however coarse its clock is and however far it is from this machine's.
     """
 
-    def __init__(self) -> None:
-        self.last_build_finished = 0.0
+    def __init__(self, mark: Path, stamp: Callable[[Path], int] = whole_seconds) -> None:
+        self.mark = mark
+        self.stamp = stamp
+        self.built_at: int | None = None
 
     def build_finished(self) -> None:
-        self.last_build_finished = time.time()
+        self.mark.parent.mkdir(exist_ok=True)
+        self.mark.touch()
+        self.built_at = self.stamp(self.mark)
 
-    def wait_until_writes_outdate_the_build(self) -> None:
-        next_second = (self.last_build_finished // TIMESTAMP_RESOLUTION_SECONDS + 1) * TIMESTAMP_RESOLUTION_SECONDS
-        time.sleep(max(0.0, next_second + TIMESTAMP_MARGIN_SECONDS - time.time()))
+    def make_newer_than_the_build(self, source: Path) -> None:
+        """Stamps `source`, which was just written, until the build tool sees that it changed after the last build."""
+        while self.built_at is not None and self.stamp(source) <= self.built_at:
+            time.sleep(STAMP_POLL_SECONDS)
+            os.utime(source)
 
 
 def _file_api_directory(build_dir: Path) -> Path:

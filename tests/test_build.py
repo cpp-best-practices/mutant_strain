@@ -1,13 +1,14 @@
+import os
 import shutil
 import subprocess
 import tempfile
-import time
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
 from unittest import mock
 
 from strain.build import (
+    STAMP_POLL_SECONDS,
     BuildClock,
     CompileCommand,
     CompilationDatabase,
@@ -21,9 +22,12 @@ from strain.build import (
     generator_warning,
     parallel_jobs,
     read_cmake_cache,
+    nanoseconds,
     read_cxx_compiler,
     programs_run,
+    stamp_for,
     target_artifacts,
+    whole_seconds,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample_project"
@@ -43,21 +47,67 @@ ENTRIES: list[dict[str, object]] = [
 
 
 class BuildClockTest(unittest.TestCase):
-    def test_a_write_after_the_wait_lands_in_a_later_second_than_the_build(self) -> None:
-        clock = BuildClock()
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        root = Path(self._tmp.name)
+        self.mark = root / "journal" / "built"
+        self.source = root / "a.cpp"
+        self.source.write_bytes(b"int f();\n")
+
+    def stamp_like_the_build(self, clock: BuildClock, later_by: int = 0) -> int:
+        """Gives the source the time of the last build's mark, or one `later_by` nanoseconds after it."""
         clock.build_finished()
+        stamp = self.mark.stat().st_mtime_ns + later_by
+        os.utime(self.source, ns=(stamp, stamp))
+        return stamp
 
-        clock.wait_until_writes_outdate_the_build()
-        with tempfile.TemporaryDirectory() as tmp:
-            source = Path(tmp) / "a.cpp"
-            source.write_bytes(b"int f();\n")
+    def test_before_the_first_build_a_source_is_left_as_it_was_written(self) -> None:
+        written = self.source.stat().st_mtime_ns
+        with mock.patch("strain.build.time.sleep") as sleep:
+            BuildClock(self.mark).make_newer_than_the_build(self.source)
+        sleep.assert_not_called()
+        self.assertEqual(self.source.stat().st_mtime_ns, written)
+        self.assertFalse(self.mark.exists())
 
-            self.assertGreater(int(source.stat().st_mtime), int(clock.last_build_finished))
+    def test_every_build_leaves_its_mark(self) -> None:
+        clock = BuildClock(self.mark, nanoseconds)
+        clock.build_finished()
+        first = clock.built_at
+        self.assertEqual(first, self.mark.stat().st_mtime_ns)
+        clock.build_finished()
+        self.assertEqual(clock.built_at, self.mark.stat().st_mtime_ns)
+        assert first is not None and clock.built_at is not None
+        self.assertGreaterEqual(clock.built_at, first)
 
-    def test_no_wait_before_the_first_build(self) -> None:
-        start = time.monotonic()
-        BuildClock().wait_until_writes_outdate_the_build()
-        self.assertLess(time.monotonic() - start, 0.5)
+    def test_a_source_with_the_time_of_the_build_is_stamped_again_until_its_time_is_later(self) -> None:
+        clock = BuildClock(self.mark, nanoseconds)
+        same = self.stamp_like_the_build(clock)
+        with mock.patch("strain.build.time.sleep") as sleep:
+            clock.make_newer_than_the_build(self.source)
+        self.assertGreater(self.source.stat().st_mtime_ns, same)
+        # It looks again after a moment, however long the file system takes to stamp a later time.
+        self.assertEqual({call.args for call in sleep.call_args_list}, {(STAMP_POLL_SECONDS,)})
+
+    def test_a_source_that_is_later_than_the_build_already_is_left_alone(self) -> None:
+        clock = BuildClock(self.mark, nanoseconds)
+        later = self.stamp_like_the_build(clock, later_by=1)
+        with mock.patch("strain.build.time.sleep") as sleep:
+            clock.make_newer_than_the_build(self.source)
+        sleep.assert_not_called()
+        self.assertEqual(self.source.stat().st_mtime_ns, later)
+
+    def test_for_a_tool_that_compares_whole_seconds_a_source_gets_a_later_second_than_the_build(self) -> None:
+        clock = BuildClock(self.mark)
+        # A nanosecond after the build is later, and in the same second.
+        self.stamp_like_the_build(clock, later_by=1)
+        clock.make_newer_than_the_build(self.source)
+        self.assertGreater(int(self.source.stat().st_mtime), int(self.mark.stat().st_mtime))
+
+    def test_a_time_is_read_to_the_nanosecond_or_as_whole_seconds(self) -> None:
+        os.utime(self.source, ns=(1_700_000_000_123_456_789, 1_700_000_000_987_654_321))
+        self.assertEqual(nanoseconds(self.source), 1_700_000_000_987_654_321)
+        self.assertEqual(whole_seconds(self.source), 1_700_000_000)
 
 
 class CompilationDatabaseTest(unittest.TestCase):
@@ -168,6 +218,53 @@ class CoverageFlagsTest(unittest.TestCase):
     def test_source_based_coverage(self) -> None:
         self.assertTrue(compile_command("-fprofile-instr-generate", "-fcoverage-mapping").has_source_based_coverage())
         self.assertFalse(compile_command("--coverage").has_source_based_coverage())
+
+
+class TimesOfTheBuildToolTest(unittest.TestCase):
+    """How finely the build tool of a build folder compares the times of files."""
+
+    NINJA = {"CMAKE_GENERATOR": "Ninja", "CMAKE_MAKE_PROGRAM": "/opt/bin/ninja"}
+
+    @staticmethod
+    def stamp(cache: Mapping[str, str], version_output: str = "") -> tuple[object, mock.Mock]:
+        said = subprocess.CompletedProcess([], 0, stdout=version_output)
+        with mock.patch("strain.build.subprocess.run", return_value=said) as run:
+            return stamp_for(cache), run
+
+    def test_ninja_compares_to_the_nanosecond_since_1_9(self) -> None:
+        for output in ("1.9.0\n", "1.13.2\n", "1.11.1.git.kitware.jobserver-1\n", "2.0.0\n"):
+            with self.subTest(output=output):
+                stamp, run = self.stamp(self.NINJA, output)
+                self.assertIs(stamp, nanoseconds)
+                run.assert_called_once_with(
+                    ["/opt/bin/ninja", "--version"], capture_output=True, text=True, check=False
+                )
+
+    def test_an_older_ninja_and_one_that_names_no_version_are_taken_to_compare_whole_seconds(self) -> None:
+        for output in ("1.8.2\n", "0.13.0\n", "", "ninja: error: unknown option\n"):
+            with self.subTest(output=output):
+                self.assertIs(self.stamp(self.NINJA, output)[0], whole_seconds)
+
+    def test_ninja_of_a_multi_config_build_is_asked_as_well(self) -> None:
+        cache = {**self.NINJA, "CMAKE_GENERATOR": "Ninja Multi-Config"}
+        self.assertIs(self.stamp(cache, "1.12.1\n")[0], nanoseconds)
+
+    def test_a_ninja_that_cannot_be_run_is_taken_to_compare_whole_seconds(self) -> None:
+        with mock.patch("strain.build.subprocess.run", side_effect=FileNotFoundError("/opt/bin/ninja")):
+            self.assertIs(stamp_for(self.NINJA), whole_seconds)
+
+    def test_any_other_tool_is_taken_to_compare_whole_seconds_without_being_asked(self) -> None:
+        caches: tuple[dict[str, str], ...] = (
+            {"CMAKE_GENERATOR": "Unix Makefiles", "CMAKE_MAKE_PROGRAM": "/usr/bin/make"},
+            # A build folder that does not say where its Ninja is.
+            {"CMAKE_GENERATOR": "Ninja"},
+            {},
+        )
+        for cache in caches:
+            with self.subTest(cache=cache):
+                stamp, run = self.stamp(cache, "1.13.2\n")
+                self.assertIs(stamp, whole_seconds)
+                run.assert_not_called()
 
 
 class GeneratorTest(unittest.TestCase):

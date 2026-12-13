@@ -12,7 +12,16 @@ from unittest import mock
 from strain.estimate import BuildTimes, Order
 from strain.mutators import Engine, Mutant, Suppressions
 from strain.results import CombinedResult, MutantResult, MutantState, SurvivorKind
-from strain.build import CompilationDatabase, CompileCommand, OtherPrograms, Target
+from strain.build import (
+    BuildClock,
+    CompilationDatabase,
+    CompileCommand,
+    OtherPrograms,
+    Target,
+    generator_warning,
+    nanoseconds,
+    whole_seconds,
+)
 from strain.config import CONFIG_FILE, Config
 from strain.console import BOLD
 from strain.coverage import FileCoverage
@@ -695,10 +704,13 @@ class NewRunnerTest(unittest.TestCase):
         }
         self.assertEqual({name: vars(self.runner)[name] for name in starts_as}, starts_as)
 
-    def test_its_journal_is_in_the_build_folder_and_orders_each_write_after_the_last_build(self) -> None:
+    def test_its_journal_is_in_the_build_folder_and_makes_each_source_it_writes_newer_than_the_last_build(self) -> None:
         journal = self.runner.journal
+        clock = self.runner.build_clock
         self.assertEqual(journal.directory, self.build_dir / "strain-journal")
-        self.assertEqual(journal.before_write, self.runner.build_clock.wait_until_writes_outdate_the_build)
+        self.assertEqual(journal.after_write, clock.make_newer_than_the_build)
+        # Until the build tool is known to compare times more finely, a later second is what makes a source newer.
+        self.assertEqual((clock.mark, clock.stamp), (self.build_dir / "strain-journal" / "built", whole_seconds))
 
     def test_until_it_is_checked_it_has_the_default_configuration_and_no_compile_command(self) -> None:
         self.assertEqual(self.runner.config, Config())
@@ -749,6 +761,44 @@ class PrepareTest(unittest.TestCase):
         changed_lines.assert_called_once_with(Path("/project"), "main")
         self.assertEqual(self.runner.since, changed)
         self.assertEqual(self.console.step.call_args.args, ("--since main: 3 changed lines in 2 files",))
+
+
+class GeneratorCheckTest(unittest.TestCase):
+    """What a run takes from the generator of the build folder: a warning, a parallel level, and how to read times."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.runner.build_dir = Path("/build")
+        self.runner.build_clock = BuildClock(Path("/build/strain-journal/built"))
+
+    def check(self, cache: dict[str, str], stamp: object = whole_seconds) -> None:
+        with (
+            mock.patch("strain.runner.read_cmake_cache", return_value=cache) as read,
+            mock.patch("strain.runner.stamp_for", return_value=stamp) as stamp_for,
+            mock.patch("strain.runner.os.cpu_count", return_value=6),
+            mock.patch.dict(os.environ, {}, clear=True),
+        ):
+            self.runner.check_generator()
+        read.assert_called_once_with(Path("/build"))
+        stamp_for.assert_called_once_with(cache)
+
+    def test_a_ninja_build_gets_no_warning_and_no_parallel_level(self) -> None:
+        self.check({"CMAKE_GENERATOR": "Ninja"})
+        self.console.warn.assert_not_called()
+        self.console.step.assert_not_called()
+        self.assertIsNone(self.runner.build_jobs)
+
+    def test_a_make_build_gets_a_warning_and_a_job_for_each_processor(self) -> None:
+        cache = {"CMAKE_GENERATOR": "Unix Makefiles"}
+        self.check(cache)
+        self.console.warn.assert_called_once_with(generator_warning(cache))
+        self.console.step.assert_called_once_with("building with --parallel 6")
+        self.assertEqual(self.runner.build_jobs, 6)
+
+    def test_the_times_of_sources_are_read_as_the_build_tool_compares_them(self) -> None:
+        self.check({"CMAKE_GENERATOR": "Ninja"}, stamp=nanoseconds)
+        self.assertIs(self.runner.build_clock.stamp, nanoseconds)
 
 
 class RunnerBuildTest(unittest.TestCase):
