@@ -17,6 +17,7 @@ from strain.mutators import Engine, fallback_engine
 from strain.coverage import LineCoverage
 from strain.results import MutantResult, MutantState
 from strain.runner import Runner, RunOptions, StrainError, run
+from strain.version import describe
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample_project"
 TOOLS = ("cmake", "ctest", "g++", "gcov", "git")
@@ -294,6 +295,8 @@ class EndToEndTest(unittest.TestCase):
 
     def assert_single_test_log(self, stdout: str) -> None:
         self.assertIn("sample_tests   score 40.0%   killed 1  sanitizer 1  timeout 0  survived 3", stdout)
+        # Every log starts with the version that wrote it.
+        self.assertEqual(stdout.splitlines()[0], f"{describe()} mutation testing for CMake/CTest")
         self.assertIn("✓ working tree is clean", stdout)
         self.assertIn("✓ selected 1 test: sample_tests", stdout)
         self.assertIn("▸ Baseline 1/1: sample_tests", stdout)

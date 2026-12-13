@@ -23,7 +23,7 @@ from strain.build import (
     whole_seconds,
 )
 from strain.config import CONFIG_FILE, Config
-from strain.console import BOLD
+from strain.console import BOLD, DIM
 from strain.coverage import FileCoverage
 from strain.ctest import RunResult, Scheduling
 from strain.runner import (
@@ -338,6 +338,28 @@ class PlanTest(unittest.TestCase):
             Outcome(MutantState.IGNORED, detail="ignored in strain.toml"),
         )
         self.assertIsNone(self.runner.ignored_outcome(self.planned(self.fast)))
+
+
+class BannerTest(unittest.TestCase):
+    def test_a_run_starts_with_which_tool_it_is_and_the_folders_it_works_in(self) -> None:
+        runner = object.__new__(Runner)
+        console = runner.console = mock.Mock()
+        console.paint.side_effect = lambda text, style: f"<{style}>{text}</>"
+        runner.source_dir, runner.build_dir = Path("/work/project"), Path("/work/build")
+        runner.options = RunOptions(report_dir=Path("out"))
+        with mock.patch("strain.runner.describe", return_value="mutant_strain 1.2.3 (abc1234)"):
+            runner.show_banner()
+        console.line.assert_called_once_with(
+            f"<{BOLD}>mutant_strain 1.2.3 (abc1234)</> <{DIM}>mutation testing for CMake/CTest</>"
+        )
+        self.assertEqual(
+            console.field.call_args_list,
+            [
+                mock.call("source", "/work/project", 7),
+                mock.call("build", "/work/build", 7),
+                mock.call("reports", "out", 7),
+            ],
+        )
 
 
 class RunTestsTest(unittest.TestCase):
