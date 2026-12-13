@@ -87,6 +87,20 @@ class ConstexprFunctionLinesTest(unittest.TestCase):
     def test_spans_the_constexpr_and_consteval_functions_only(self) -> None:
         self.assertEqual(constexpr_function_lines(SOURCE), {5, 8, 9, 10, 11, 25})
 
+    def test_the_braces_that_initialise_members_do_not_open_the_body_of_a_constructor(self) -> None:
+        source = (
+            "struct Wide\n"
+            "{\n"
+            "  constexpr Wide(int x)\n"
+            "    : m_zero{0}\n"
+            "    , m_x{x}\n"
+            "  {\n"
+            "    m_twice = x * 2;\n"
+            "  }\n"
+            "};\n"
+        )
+        self.assertEqual(constexpr_function_lines(source), {3, 4, 5, 6, 7, 8})
+
     def test_an_unterminated_function_spans_nothing(self) -> None:
         self.assertEqual(constexpr_function_lines("constexpr int broken(int value) { return value"), set())
 
