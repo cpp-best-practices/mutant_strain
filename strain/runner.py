@@ -742,7 +742,7 @@ class Runner:
         if self.coverage_verified:
             return
         if not any(self.is_project_source(path.resolve()) for path in coverage):
-            raise StrainError(no_coverage_data(test))
+            raise StrainError(no_coverage_data(test, self.project_commands()))
         self.coverage_verified = True
         self.console.step("the tests write coverage data for project sources")
 

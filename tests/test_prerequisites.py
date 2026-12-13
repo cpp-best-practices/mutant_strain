@@ -4,11 +4,12 @@ from pathlib import Path
 from strain.build import CompileCommand, CompilerIdentity
 from strain.prerequisites import (
     GCOV_MISSING,
-    NO_COVERAGE,
     SOURCE_BASED_COVERAGE,
     coverage_problem,
+    flags_variables,
     gcov_identity,
     gcov_problem,
+    no_coverage,
     no_coverage_data,
     prerequisite_problems,
 )
@@ -22,14 +23,38 @@ def command(*arguments: str) -> CompileCommand:
     return CompileCommand(directory=Path("/b"), file=Path("/s/a.cpp"), arguments=("c++", *arguments, "-c", "a.cpp"))
 
 
+def c_command() -> CompileCommand:
+    return CompileCommand(directory=Path("/b"), file=Path("/s/b.c"), arguments=("cc", "-c", "b.c"))
+
+
 class CoverageProblemTest(unittest.TestCase):
     def test_one_instrumented_translation_unit_is_enough(self) -> None:
         self.assertIsNone(coverage_problem([command(), command("--coverage")]))
 
     def test_no_instrumentation_explains_the_false_pass(self) -> None:
-        self.assertEqual(coverage_problem([command()]), NO_COVERAGE)
-        self.assertIn("add --coverage", NO_COVERAGE)
-        self.assertIn("report a pass", NO_COVERAGE)
+        self.assertEqual(coverage_problem([command()]), no_coverage([command()]))
+        self.assertEqual(
+            no_coverage([command()]),
+            "no project translation unit is built with coverage instrumentation; add --coverage to CMAKE_CXX_FLAGS "
+            "and CMAKE_EXE_LINKER_FLAGS: mutant_strain only mutates the lines a test executes, and without coverage "
+            "it sees none, so it would mutate nothing and report a pass",
+        )
+
+    def test_a_project_with_nothing_to_compile_is_taken_for_cxx(self) -> None:
+        self.assertEqual(flags_variables([]), ["CMAKE_CXX_FLAGS"])
+
+    def test_no_instrumentation_names_the_flags_variable_of_each_language_the_project_is_written_in(self) -> None:
+        cases = {
+            "C++": ([command()], "add --coverage to CMAKE_CXX_FLAGS and CMAKE_EXE_LINKER_FLAGS:"),
+            "C": ([c_command()], "add --coverage to CMAKE_C_FLAGS and CMAKE_EXE_LINKER_FLAGS:"),
+            "both": (
+                [command(), c_command()],
+                "add --coverage to CMAKE_C_FLAGS, CMAKE_CXX_FLAGS and CMAKE_EXE_LINKER_FLAGS:",
+            ),
+        }
+        for name, (commands, advice) in cases.items():
+            with self.subTest(name):
+                self.assertIn(advice, coverage_problem(commands) or "")
 
     def test_source_based_coverage_asks_for_gcov_coverage(self) -> None:
         self.assertEqual(
@@ -69,15 +94,19 @@ class GcovProblemTest(unittest.TestCase):
 
 class PrerequisiteProblemsTest(unittest.TestCase):
     def test_all_problems_are_reported_together(self) -> None:
-        self.assertEqual(prerequisite_problems([command()], GCC_13, None), [NO_COVERAGE, GCOV_MISSING])
+        self.assertEqual(prerequisite_problems([command()], GCC_13, None), [no_coverage([command()]), GCOV_MISSING])
 
     def test_ready_build_has_no_problems(self) -> None:
         self.assertEqual(prerequisite_problems([command("--coverage")], GCC_13, GNU_GCOV), [])
 
     def test_missing_coverage_data_points_at_the_linker_flags(self) -> None:
-        message = no_coverage_data("unit_tests")
+        message = no_coverage_data("unit_tests", [command()])
         self.assertIn("test unit_tests passed but no coverage data", message)
-        self.assertIn("CMAKE_EXE_LINKER_FLAGS", message)
+        self.assertIn("CMAKE_EXE_LINKER_FLAGS and CMAKE_SHARED_LINKER_FLAGS as well as CMAKE_CXX_FLAGS:", message)
+        self.assertIn("as well as CMAKE_C_FLAGS:", no_coverage_data("unit_tests", [c_command()]))
+        self.assertIn(
+            "as well as CMAKE_C_FLAGS and CMAKE_CXX_FLAGS:", no_coverage_data("unit_tests", [command(), c_command()])
+        )
 
 
 if __name__ == "__main__":

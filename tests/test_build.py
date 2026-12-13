@@ -124,6 +124,34 @@ def compile_command(*arguments: str) -> CompileCommand:
     return CompileCommand(directory=Path("/b"), file=Path("/b/a.cpp"), arguments=("g++", *arguments, "-c", "a.cpp"))
 
 
+class LanguageTest(unittest.TestCase):
+    @staticmethod
+    def is_c(file: str, *arguments: str) -> bool:
+        return CompileCommand(Path("/b"), Path("/s") / file, (*arguments, "-c", file)).is_c()
+
+    def test_a_c_file_that_a_c_compiler_driver_compiles_is_c(self) -> None:
+        for driver in (("cc",), ("/usr/bin/gcc-15",), ("x86_64-linux-gnu-gcc",), ("ccache", "clang")):
+            with self.subTest(driver=driver):
+                self.assertTrue(self.is_c("a.c", *driver, "--coverage"))
+
+    def test_a_cxx_compiler_driver_compiles_a_c_file_as_cxx(self) -> None:
+        for driver in (("c++",), ("/usr/bin/g++-15",), ("ccache", "clang++-21")):
+            with self.subTest(driver=driver):
+                self.assertFalse(self.is_c("a.c", *driver, "--coverage"))
+
+    def test_a_cxx_file_is_cxx_whatever_compiles_it(self) -> None:
+        for file in ("a.cpp", "a.cc", "a.cxx", "a.C"):
+            with self.subTest(file=file):
+                self.assertFalse(self.is_c(file, "gcc", "--coverage"))
+
+    def test_the_last_language_option_decides_before_anything_else(self) -> None:
+        self.assertTrue(self.is_c("a.cpp", "g++", "-x", "c"))
+        self.assertTrue(self.is_c("a.cpp", "g++", "-xc"))
+        self.assertFalse(self.is_c("a.c", "gcc", "-x", "c++"))
+        self.assertFalse(self.is_c("a.c", "gcc", "-xc", "-xc++"))
+        self.assertTrue(self.is_c("a.c", "gcc", "-x", "c++", "-x", "none"))
+
+
 class CoverageFlagsTest(unittest.TestCase):
     def test_gcov_instrumentation(self) -> None:
         self.assertTrue(compile_command("--coverage").has_gcov_instrumentation())

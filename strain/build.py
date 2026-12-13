@@ -1,11 +1,12 @@
 """The compilation database, `-fsyntax-only` pre-checks and incremental rebuilds."""
 
+import itertools
 import json
 import re
 import shlex
 import subprocess
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -15,6 +16,9 @@ OUTPUT_FLAGS_WITH_ARGUMENT = frozenset({"-o", "-MF", "-MT", "-MQ"})
 OUTPUT_FLAGS = frozenset({"-c", "-MD", "-MMD"})
 SOURCE_BASED_COVERAGE_FLAGS = frozenset({"-fprofile-instr-generate", "-fcoverage-mapping"})
 CMAKE_TRUE_VALUES = frozenset({"1", "ON", "YES", "TRUE", "Y"})
+# What `-x` calls C, and the file names a C compiler driver takes for C.
+C_LANGUAGES = frozenset({"c", "c-header", "cpp-output"})
+C_SUFFIXES = frozenset({".c", ".i"})
 COMPILER_SETTING = re.compile(r'set\((CMAKE_CXX_COMPILER_(?:ID|VERSION)) "([^"]*)"\)')
 FILE_API_CLIENT = "client-strain"
 FILE_API_CODEMODEL = "codemodel-v2"
@@ -37,6 +41,30 @@ class CompileCommand:
             elif argument not in OUTPUT_FLAGS and not argument.startswith(("-MF", "-MT", "-MQ")):
                 kept.append(argument)
         return [*kept, "-fsyntax-only"]
+
+    def is_c(self) -> bool:
+        """Whether this unit is compiled as C and not as C++.
+
+        The last `-x` decides. Without one, or after `-x none`, a C++ compiler driver compiles every source as C++,
+        and a C compiler driver goes by the name of the file.
+        """
+        chosen = list(self._language_options())
+        if chosen and chosen[-1] != "none":
+            return chosen[-1] in C_LANGUAGES
+        return self.file.suffix in C_SUFFIXES and not self._has_cxx_driver()
+
+    def _language_options(self) -> Iterator[str]:
+        """The argument of each `-x`, attached (`-xc`) or not (`-x c`), in order."""
+        for previous, argument in zip(("", *self.arguments), self.arguments):
+            if previous == "-x":
+                yield argument
+            elif argument.startswith("-x") and len(argument) > 2:
+                yield argument[2:]
+
+    def _has_cxx_driver(self) -> bool:
+        """Whether a C++ compiler driver, such as `g++-15` or `clang++`, runs: the words before the first option."""
+        words = itertools.takewhile(lambda argument: not argument.startswith("-"), self.arguments)
+        return any("++" in Path(word).name for word in words)
 
     def has_gcov_instrumentation(self) -> bool:
         arguments = self.arguments
