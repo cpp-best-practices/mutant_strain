@@ -1,0 +1,3 @@
+Aauto f = [&](int x) -> bool { return static_cast<long>(x) > sizeof(int) && x >= 0; };
+for (int i = 0; i < n; ++i) { if (!(i % 2)) continue; total += i ? i : -1; }
+static_assert(sizeof(int) >= 4); return; throw x + 1; delete[] p; case 1 + 2: break;

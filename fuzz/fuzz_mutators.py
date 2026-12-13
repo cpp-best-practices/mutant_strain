@@ -1,6 +1,11 @@
 """atheris fuzz target: the lexer engine reads any source, and every mutant it finds applies where it says it does.
 
-Run it as `python fuzz/fuzz_mutators.py -max_total_time=60`; any libFuzzer option works.
+Run it as `python fuzz/fuzz_mutators.py fuzz/corpus -max_total_time=60`; any libFuzzer option works. The run starts
+from the seeds in `fuzz/corpus`, and libFuzzer writes the inputs it finds into the first folder it is given: name one
+of your own before `fuzz/corpus` to keep them apart from the seeds.
+
+atheris takes the first byte of an input for the encoding of the rest, so a seed is not a source file as it is: it
+starts with `A`, which has the rest read as ASCII, or with the byte 2, which has it read as UTF-16.
 """
 
 import sys
