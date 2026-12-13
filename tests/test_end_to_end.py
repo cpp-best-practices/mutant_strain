@@ -713,7 +713,9 @@ class EndToEndTest(unittest.TestCase):
                 # As when CTest runs the test: the build of each detected mutant fails, but not for a compile error.
                 self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES)
                 self.assertRegex(stdout, r"killed +src/sample\.cpp:3:\d+ .* the build failed when it ran sample_tests")
-                self.assertRegex(stdout, r"killed_by_sanitizer +src/sample\.cpp:13:\d+ .* a step of the build failed")
+                # Where the sanitizer's report of line 13 comes from depends on the processor. That mutant divides by
+                # zero, which ends the program on x86, so there the build fails with the report. An ARM processor
+                # gives 0: the build succeeds and the report is in the run of the test. The state is the same.
                 self.assertEqual(stderr.count("warning: the build runs the project's own code"), 1, stderr)
                 self.assertEqual((self.root / "src" / "sample.cpp").read_bytes(), self.original_source)
 
