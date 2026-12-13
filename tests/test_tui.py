@@ -8,11 +8,13 @@ from unittest import mock
 from rich.console import Console as RichConsole
 
 from strain.coverage import LineCoverage
+from strain.live_state import Tally
 from strain.mutators import Mutant
 from strain.results import MutantResult, MutantState, SurvivorKind
 
 HAS_TEXTUAL = importlib.util.find_spec("textual") is not None
 if HAS_TEXTUAL:
+    from rich.text import Text
     from textual.widgets import DataTable, Static, TabbedContent
 
     from strain.safety_nets import Level, RelaxedSafetyNet, SafetyNet
@@ -253,6 +255,17 @@ class StrainAppTest(unittest.IsolatedAsyncioTestCase):
             # A grey bar, where a test given every mutant and killing none of them has a red one.
             self.assertEqual({span.style for span in rows["other_tests"][2].spans if span.end > span.start}, {"grey23"})
             self.assertEqual(text_of(rows["sample_tests"][1]).strip(), "50.0%")
+
+    def test_a_row_of_the_statistics_has_the_counts_at_the_right_and_the_survivors_in_red(self) -> None:
+        row = self.app.tally_row(Tally("ror", 3, 2, 1), Text("2"))
+        name, score, share, mutants, detected, survivors = (cell for cell in row if isinstance(cell, Text))
+        self.assertEqual(
+            (name.plain, score.plain, mutants.plain, detected.plain, survivors.plain), ("ror", "66.7%", "3", "2", "1")
+        )
+        self.assertEqual(len(share.plain), 8)
+        self.assertEqual((mutants.justify, survivors.justify, survivors.style), ("right", "right", "bold red"))
+        *_, none = (cell for cell in self.app.tally_row(Tally("aor", 2, 2, 0)) if isinstance(cell, Text))
+        self.assertEqual((none.plain, none.style), ("0", "dim"))
 
     async def test_finishing_the_run_opens_with_every_mutant_once(self) -> None:
         async with self.app.run_test(size=SIZE) as pilot:

@@ -119,6 +119,20 @@ class LiveStateTest(unittest.TestCase):
         self.assertEqual(scores, {"other_tests": 1.0, "sample_tests": None})
         self.assertGreater(self.state.version, version)
 
+    def test_each_mutant_a_test_was_not_given_is_counted_for_that_test(self) -> None:
+        self.state.record_result(killed(SECOND_MUTANT), SOURCE, LINE_COVERAGE)
+        self.state.record_result(survived(MUTANT), SOURCE, LINE_COVERAGE)
+        self.state.spare(["sample_tests"])
+        self.state.spare(["sample_tests"])
+        spared = {tally.name: tally.spared for tally in self.state.test_tallies()}
+        self.assertEqual(spared, {"other_tests": 0, "sample_tests": 2})
+
+    def test_a_state_no_run_has_reached_has_nothing_to_show(self) -> None:
+        state = LiveState(self.clock)
+        self.assertEqual((state.test, state.test_name, state.build_command), ("", "", ""))
+        self.assertIsNone(state.current_elapsed())
+        self.assertEqual(state.combined(), [])
+
     def test_contexts_keep_each_tests_coverage_of_the_line(self) -> None:
         self.state.record_result(survived(MUTANT), SOURCE, LINE_COVERAGE)
         self.state.record_result(survived(MUTANT, "other_tests"), SOURCE, None)

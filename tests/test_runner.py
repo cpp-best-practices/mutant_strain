@@ -3,12 +3,13 @@ import tempfile
 import threading
 import unittest
 from contextlib import nullcontext
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
 from strain.estimate import BuildTimes, Order
 from strain.mutators import Mutant, Suppressions
-from strain.results import MutantState, SurvivorKind
+from strain.results import MutantResult, MutantState, SurvivorKind
 from strain.build import OtherPrograms, Target
 from strain.config import Config
 from strain.ctest import RunResult, Scheduling
@@ -150,6 +151,276 @@ class ParallelTestsTest(unittest.TestCase):
             self.runner.check_jobs()
 
 
+class EvaluateCoveredTest(unittest.TestCase):
+    """What the per-mutant strategy records and shows of a mutant: one result for each test that ran on it."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.runner.spared = {}
+        self.record = self.runner.record = mock.Mock()  # type: ignore[method-assign]
+        self.runner.finish_estimate = mock.Mock()  # type: ignore[method-assign]
+        self.show_mutant = self.runner.show_mutant = mock.Mock()  # type: ignore[method-assign]
+        self.source = mock.Mock()
+        self.source.text = "the source"
+        self.source.coverage.lines = {MUTANT.line: mock.sentinel.line_coverage}
+        self.source.coverage.function_at.return_value = "less(int, int)"
+        tests = [CoveringTest("fast", 0.1, self.source), CoveringTest("slow", 0.2, self.source)]
+        self.entry = CoveredMutant(PlannedMutant(self.source, Suppressions(), MUTANT), tests)
+
+    def ran_on_the_fast_test(self, outcome: Outcome) -> None:
+        self.covered_outcomes = mock.Mock(return_value=[(self.entry.tests[0], outcome)])
+        self.runner.covered_outcomes = self.covered_outcomes  # type: ignore[method-assign]
+
+    def test_a_result_has_the_kind_of_survivor_and_the_function_and_goes_to_the_log_and_the_console(self) -> None:
+        self.ran_on_the_fast_test(Outcome(MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, "survived"))
+
+        results = self.runner.evaluate_covered(0, self.entry, mock.sentinel.events, "[1/2]")
+
+        result = MutantResult(MUTANT, "fast", MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, "less(int, int)")
+        self.assertEqual(results, [result])
+        self.source.coverage.function_at.assert_called_once_with(MUTANT.line)
+        self.record.assert_called_once_with(result, mock.sentinel.events)
+        self.console.mutant_evaluated.assert_called_once_with(result, "the source", mock.sentinel.line_coverage)
+        self.show_mutant.assert_called_once_with("[1/2]", MUTANT, MutantState.SURVIVED, "fast: survived")
+
+    def test_the_build_and_the_tests_of_the_mutant_are_shown_under_its_place_in_the_run(self) -> None:
+        self.ran_on_the_fast_test(Outcome(MutantState.KILLED, None, "killed"))
+        self.runner.evaluate_covered(0, self.entry, mock.sentinel.events, "[1/2]")
+        self.covered_outcomes.assert_called_once_with(
+            self.entry, mock.sentinel.events, "  [1/2] src/a.cpp:3:11 [ror] `<` → `<=`"
+        )
+
+    def test_each_mutant_a_test_was_not_given_is_counted_for_that_test_and_told_to_the_console(self) -> None:
+        self.ran_on_the_fast_test(Outcome(MutantState.KILLED, None, "killed"))
+        self.runner.evaluate_covered(0, self.entry, mock.sentinel.events, "[1/2]")
+        self.runner.evaluate_covered(1, self.entry, mock.sentinel.events, "[2/2]")
+        self.assertEqual(self.runner.spared, {"slow": 2})
+        self.assertEqual(self.console.mutant_spared.call_args_list, [mock.call(["slow"])] * 2)
+
+
+class RunTestTest(unittest.TestCase):
+    """What the per-test strategy records and shows of each mutant of a test, the ones it skips among them."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.runner.spared = {}
+        self.runner.run_baseline = lambda test, events: 0.5  # type: ignore[method-assign]
+        self.runner.record = mock.Mock()  # type: ignore[method-assign]
+        self.runner.rebuild_if_mutated = mock.Mock()  # type: ignore[method-assign]
+        self.start_mutant = self.runner.start_mutant = mock.Mock()  # type: ignore[method-assign]
+        self.finish_estimate = self.runner.finish_estimate = mock.Mock()  # type: ignore[method-assign]
+        self.show_mutant = self.runner.show_mutant = mock.Mock()  # type: ignore[method-assign]
+        source = mock.Mock()
+        source.text = "the source"
+        source.coverage.lines = {MUTANT.line: mock.sentinel.line_coverage}
+        source.coverage.function_at.return_value = "less(int, int)"
+        self.other = replace(MUTANT, replacement=">=")
+        planned = [PlannedMutant(source, Suppressions(), mutant) for mutant in (MUTANT, self.other)]
+        self.runner.plan_test = lambda test, duration: planned  # type: ignore[method-assign]
+        # The first mutant survives. An earlier test killed the second, so this test is not given it.
+        survives = Outcome(MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, "survived")
+        self.outcome_for = self.runner.outcome_for = mock.Mock(side_effect=[survives, None])  # type: ignore[method-assign]
+        self.results = self.runner.run_test("unit", mock.sentinel.events)
+
+    def test_a_mutant_the_test_ran_on_is_a_result_and_one_it_was_not_given_is_counted_as_spared(self) -> None:
+        result = MutantResult(MUTANT, "unit", MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, "less(int, int)")
+        self.assertEqual(self.results, [result])
+        self.console.mutant_evaluated.assert_called_once_with(result, "the source", mock.sentinel.line_coverage)
+        self.assertEqual(self.runner.spared, {"unit": 1})
+
+    def test_each_mutant_is_started_and_finished_under_its_place_in_the_queue(self) -> None:
+        self.assertEqual(
+            self.start_mutant.call_args_list,
+            [mock.call(0, "the source", MUTANT), mock.call(1, "the source", self.other)],
+        )
+        self.assertEqual(self.finish_estimate.call_args_list, [mock.call(0), mock.call(1)])
+        self.assertEqual(
+            self.console.mutant_finished.call_args_list, [mock.call(0, MutantState.SURVIVED), mock.call(1, "skipped")]
+        )
+
+    def test_each_mutant_is_shown_with_its_number_and_a_skipped_one_with_the_reason(self) -> None:
+        self.assertEqual(
+            [call.args[4] for call in self.outcome_for.call_args_list],
+            ["  [1/2] src/a.cpp:3:11 [ror] `<` → `<=`", "  [2/2] src/a.cpp:3:11 [ror] `<` → `>=`"],
+        )
+        self.assertEqual(
+            self.show_mutant.call_args_list,
+            [
+                mock.call("[1/2]", MUTANT, MutantState.SURVIVED, "survived"),
+                mock.call("[2/2]", self.other, "skipped", "already killed by an earlier test"),
+            ],
+        )
+
+
+class PlanTest(unittest.TestCase):
+    """What a test is planned to run on, in the per-test strategy."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.runner.config = Config()
+        self.slow = replace(MUTANT, file="src/a.cpp")
+        self.fast = replace(MUTANT, file="src/b.cpp")
+
+    def planned(self, mutant: Mutant) -> PlannedMutant:
+        return PlannedMutant(mock.sentinel.source, Suppressions(), mutant)
+
+    def test_the_mutants_are_planned_in_the_order_that_was_asked_for(self) -> None:
+        self.runner.options = RunOptions(order=Order.SOURCE)
+        self.runner.build_times = BuildTimes()
+        self.runner.build_times.observe("src/a.cpp", 5.0)
+        self.runner.build_times.observe("src/b.cpp", 1.0)
+        self.runner.coverage_of = lambda test: {}  # type: ignore[method-assign]
+        self.runner.source_files = lambda test, coverage: []  # type: ignore[method-assign]
+        self.runner.plan_mutants = lambda sources: [self.planned(self.fast), self.planned(self.slow)]  # type: ignore[method-assign]
+        start_estimate = self.runner.start_estimate = mock.Mock()  # type: ignore[method-assign]
+
+        planned = self.runner.plan_test("unit", 0.5)
+
+        # By cost the mutant of the file that builds fastest would come first.
+        self.assertEqual([entry.mutant for entry in planned], [self.slow, self.fast])
+        self.console.plan.assert_called_once_with([self.slow, self.fast])
+        start_estimate.assert_called_once_with([0.5, 0.5], ["src/a.cpp", "src/b.cpp"])
+
+    def test_a_test_with_nothing_to_mutate_gets_a_note_that_says_so(self) -> None:
+        self.assertEqual(self.runner.plan_mutants([]), [])
+        self.console.note.assert_called_once_with("no mutants on the lines this test executes")
+
+    def test_a_test_with_mutants_gets_a_note_of_each_file_and_no_other(self) -> None:
+        source = mock.Mock()
+        source.text = "bool less(int a, int b) { return a < b; }\n"
+        source.relative = "src/a.cpp"
+        source.coverage.executed_lines.return_value = [1]
+        self.runner.mutants_for = lambda source: [MUTANT]  # type: ignore[method-assign]
+        self.assertEqual([entry.mutant for entry in self.runner.plan_mutants([source])], [MUTANT])
+        self.console.note.assert_called_once_with("src/a.cpp: 1 mutant on 1 line")
+
+    def test_a_mutant_that_the_configuration_names_is_ignored_and_says_where(self) -> None:
+        self.runner.config = Config(ignored_mutants=frozenset({MUTANT.id}))
+        self.assertEqual(
+            self.runner.ignored_outcome(self.planned(MUTANT)),
+            Outcome(MutantState.IGNORED, detail="ignored in strain.toml"),
+        )
+        self.assertIsNone(self.runner.ignored_outcome(self.planned(self.fast)))
+
+
+class RunTestsTest(unittest.TestCase):
+    def test_each_test_is_announced_to_the_console_with_its_number(self) -> None:
+        runner = object.__new__(Runner)
+        console = runner.console = mock.Mock()
+        runner.run_test = lambda test, events: []  # type: ignore[method-assign]
+        runner.show_test_summary = mock.Mock()  # type: ignore[method-assign]
+        runner.run_tests(["unit", "integration"], mock.sentinel.events)
+        self.assertEqual(console.test_started.call_args_list, [mock.call("unit", 1, 2), mock.call("integration", 2, 2)])
+
+
+class BuildMutantTest(unittest.TestCase):
+    """What a mutant that does not build is taken for, from what the build printed."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.runner.console = mock.Mock()
+        self.failures = self.runner.build_failures = mock.Mock()
+        self.observe_build = self.runner.observe_build = mock.Mock()  # type: ignore[method-assign]
+        self.planned = PlannedMutant(mock.sentinel.source, Suppressions(), MUTANT)
+
+    def build(self, failure: tuple[str, str] | None) -> Outcome | None:
+        self.build_failure = self.runner.build_failure = mock.Mock(return_value=failure)  # type: ignore[method-assign]
+        return self.runner.build_mutant(self.planned, [None], "the label")
+
+    def test_a_mutant_that_builds_has_no_outcome_yet_and_the_time_of_its_build_is_kept_for_its_file(self) -> None:
+        self.assertIsNone(self.build(None))
+        self.build_failure.assert_called_once_with(self.planned, [None], "the label")
+        [[file, seconds]] = [call.args for call in self.observe_build.call_args_list]
+        self.assertEqual(file, "src/a.cpp")
+        self.assertTrue(0 <= seconds < 60, seconds)
+
+    def test_a_failed_static_assert_is_a_kill_at_compile_time_with_the_error_as_its_detail(self) -> None:
+        outcome = self.build(("does not compile", "a.cpp:12:25: error: static assertion failed\n"))
+        self.assertEqual(outcome, Outcome(MutantState.KILLED_AT_COMPILE_TIME, detail="static assertion failed"))
+        self.failures.add_compile_time_kill.assert_called_once_with(MUTANT, "static assertion failed")
+
+    def test_warnings_that_alone_reject_the_mutant_are_all_named(self) -> None:
+        diagnostics = (
+            "a.cpp:1:50: error: suggest parentheses around ‘&&’ within ‘||’ [-Werror=parentheses]\n"
+            "a.cpp:2:10: error: comparison of integer expressions of different signedness [-Werror=sign-compare]\n"
+        )
+        reason = "rejected by -Werror=parentheses, -Werror=sign-compare"
+        self.assertEqual(
+            self.build(("does not compile", diagnostics)), Outcome(MutantState.REJECTED_BY_WARNING, detail=reason)
+        )
+        self.failures.add_warning_rejection.assert_called_once_with(MUTANT, reason)
+
+
+class BaselineTestsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        durations = {"first": None, "second": 0.5, "third": 0.25}
+        self.runner.run_baseline = lambda test, events: durations[test]  # type: ignore[method-assign]
+        self.runner.coverage_of = lambda test: {}  # type: ignore[method-assign]
+        self.runner.source_files = lambda test, coverage: []  # type: ignore[method-assign]
+
+    def test_each_test_is_announced_with_its_number_and_one_that_fails_does_not_end_the_baselines(self) -> None:
+        baselined = self.runner.baseline_tests(["first", "second", "third"], mock.sentinel.events)
+        self.assertEqual([(test.name, test.duration) for test in baselined], [("second", 0.5), ("third", 0.25)])
+        self.assertEqual(
+            self.console.heading.call_args_list,
+            [mock.call("Baseline 1/3: first"), mock.call("Baseline 2/3: second"), mock.call("Baseline 3/3: third")],
+        )
+        self.assertEqual(
+            self.console.test_started.call_args_list,
+            [mock.call("first", 1, 3), mock.call("second", 2, 3), mock.call("third", 3, 3)],
+        )
+
+
+class BuildRunsCodeTest(unittest.TestCase):
+    """The warning for a build that runs the project's own code as one of its steps."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.runner.warned_that_the_build_runs_code = False
+
+    def test_it_names_the_programs_says_what_it_costs_and_comes_once(self) -> None:
+        self.runner.warn_that_the_build_runs_code("sample_tests")
+        self.runner.warn_that_the_build_runs_code("sample_tests")
+        self.console.warn.assert_called_once_with(
+            "the build runs the project's own code as one of its steps (sample_tests), and a mutant that fails there "
+            "fails the build. It counts as killed, but nothing times it out and each one costs a build and a run: "
+            "configure the build without that step if the project has an option for it"
+        )
+
+    def test_a_build_that_fails_after_its_programs_wrote_coverage_data_is_a_kill_that_names_them(self) -> None:
+        with tempfile.TemporaryDirectory() as build:
+            programs = {name: Path(build) / f"{name}.dir" for name in ("checks", "more_checks")}
+            for objects in programs.values():
+                objects.mkdir()
+                (objects / "checks.cpp.gcda").write_bytes(b"")
+            self.runner.coverage = mock.Mock()
+            self.runner.coverage.data_files.return_value = [
+                objects / "checks.cpp.gcda" for objects in programs.values()
+            ]
+            self.runner.other_programs = OtherPrograms(
+                {name: Target(name, frozenset(), objects, is_linked=True) for name, objects in programs.items()}
+            )
+            outcome = self.runner.detected_by_the_build("ninja: build stopped: subcommand failed.\n", started=0.0)
+        self.assertEqual(
+            outcome, Outcome(MutantState.KILLED, detail="the build failed when it ran checks, more_checks")
+        )
+        [message] = self.console.warn.call_args.args
+        self.assertIn("as one of its steps (checks, more_checks), and", message)
+
+    def test_it_names_no_program_when_none_is_known(self) -> None:
+        self.runner.warn_that_the_build_runs_code("")
+        [message] = self.console.warn.call_args.args
+        self.assertTrue(
+            message.startswith("the build runs the project's own code as one of its steps, and a "), message
+        )
+
+
 def covered(mutant: Mutant, *durations: float) -> CoveredMutant:
     source = mock.sentinel.source
     return CoveredMutant(
@@ -237,6 +508,10 @@ class TestCodeTest(unittest.TestCase):
 
     def test_a_test_that_runs_no_program_of_the_build_has_none(self) -> None:
         self.assertEqual(self.runner.test_code("script"), frozenset())
+
+    def test_a_run_that_set_nothing_aside_as_test_code_has_no_hint_to_give(self) -> None:
+        self.runner.set_aside = set()
+        self.assertEqual(self.runner.set_aside_hint(), "")
 
 
 CONSTEXPR_HEADER = "constexpr int twice(int value) { return value * 2; }\n"

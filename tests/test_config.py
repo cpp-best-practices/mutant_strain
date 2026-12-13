@@ -47,6 +47,15 @@ class LoadConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "exlude"):
             load_config(self.root)
 
+    def test_every_unknown_key_is_named(self) -> None:
+        (self.root / "strain.toml").write_text('exlude = ["tests/**"]\narrid = ["LOG_*"]\n')
+        with self.assertRaisesRegex(ValueError, r"strain\.toml: unknown key\(s\): arrid, exlude$"):
+            load_config(self.root)
+
+    def test_a_key_that_is_left_out_keeps_its_default(self) -> None:
+        (self.root / "strain.toml").write_text('arid = ["LOG_*"]\n')
+        self.assertEqual(load_config(self.root), Config(arid=("LOG_*",)))
+
 
 class ExcludeTest(unittest.TestCase):
     def test_globs_match_relative_paths(self) -> None:
