@@ -1,4 +1,5 @@
 import os
+import tempfile
 import threading
 import unittest
 from contextlib import nullcontext
@@ -236,6 +237,88 @@ class TestCodeTest(unittest.TestCase):
 
     def test_a_test_that_runs_no_program_of_the_build_has_none(self) -> None:
         self.assertEqual(self.runner.test_code("script"), frozenset())
+
+
+CONSTEXPR_HEADER = "constexpr int twice(int value) { return value * 2; }\n"
+# A project and what is around it: only the first two files are the project's own code to mutate.
+FILES_OF_A_BUILD = {
+    "project/include/twice.hpp": CONSTEXPR_HEADER,
+    "project/library/used_by_the_library.hpp": CONSTEXPR_HEADER,
+    "project/include/declarations.hpp": "int add(int lhs, int rhs);\n",
+    "project/include/covered.hpp": CONSTEXPR_HEADER,
+    "project/third_party/vendored.hpp": CONSTEXPR_HEADER,
+    "project/tools/unrelated.hpp": CONSTEXPR_HEADER,
+    "project/build/generated.hpp": CONSTEXPR_HEADER,
+    "outside/system.hpp": CONSTEXPR_HEADER,
+}
+
+
+class FilesOnlyTheCompilerEvaluatesTest(unittest.TestCase):
+    """Files with `constexpr` functions that a test program is compiled from, though it runs no line of them."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        root = Path(self._tmp.name).resolve()
+        self.files = {name: self.write(root / name, text) for name, text in FILES_OF_A_BUILD.items()}
+        self.runner = object.__new__(Runner)
+        self.runner.source_dir = root / "project"
+        self.runner.build_dir = root / "project" / "build"
+        self.runner.config = Config(exclude=("third_party/*",))
+        self.runner.compile_time_files = {}
+        targets = [program("unit", "library"), program("library"), program("tool")]
+        self.runner.test_targets = {"unit": targets[0]}
+        self.runner.other_programs = OtherPrograms({target.name: target for target in targets})
+        # The test program is built from the library; the tool is another program, which the test does not run.
+        elsewhere = {"library": "project/library/used_by_the_library.hpp", "tool": "project/tools/unrelated.hpp"}
+        self.runner.compiled_files = {name: frozenset({self.files[file]}) for name, file in elsewhere.items()}
+        self.runner.compiled_files["unit"] = frozenset(
+            set(self.files.values()) - {self.files[file] for file in elsewhere.values()}
+        )
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    @staticmethod
+    def write(path: Path, text: str) -> Path:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def found(self, test: str = "unit") -> list[str]:
+        known = {self.files["project/include/covered.hpp"]}
+        return [source.relative for source in self.runner.files_only_the_compiler_evaluates(test, known)]
+
+    def test_project_files_with_constexpr_functions_of_the_program_and_of_what_it_is_built_from(self) -> None:
+        # Not a file without such a function, one that is already known, one that the configuration excludes, one
+        # from the build folder or from outside the project, or one of a program the test does not run.
+        self.assertEqual(self.found(), ["include/twice.hpp", "library/used_by_the_library.hpp"])
+
+    def test_such_a_file_has_its_text_and_no_coverage(self) -> None:
+        (source,) = self.runner.files_only_the_compiler_evaluates(
+            "unit", set(self.files.values()) - {self.files["project/include/twice.hpp"]}
+        )
+
+        self.assertEqual((source.path, source.text), (self.files["project/include/twice.hpp"], CONSTEXPR_HEADER))
+        self.assertEqual(source.coverage.executed_lines(), set())
+
+    def test_a_file_is_read_once_for_all_the_tests(self) -> None:
+        first = self.runner.files_only_the_compiler_evaluates("unit", ())
+        self.files["project/include/twice.hpp"].unlink()
+
+        self.assertEqual(self.runner.files_only_the_compiler_evaluates("unit", ()), first)
+
+    def test_a_file_that_is_gone_is_none(self) -> None:
+        self.files["project/include/twice.hpp"].unlink()
+
+        self.assertEqual(self.found(), ["library/used_by_the_library.hpp"])
+
+    def test_a_test_that_runs_no_program_of_the_build_has_none(self) -> None:
+        self.assertEqual(self.found("script"), [])
+
+    def test_a_build_that_recorded_nothing_has_none(self) -> None:
+        self.runner.compiled_files = {}
+
+        self.assertEqual(self.found(), [])
 
 
 class NeedsGitTest(unittest.TestCase):

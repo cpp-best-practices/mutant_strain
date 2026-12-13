@@ -5,7 +5,7 @@ import json
 import os
 import shlex
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -17,6 +17,7 @@ from . import NAME, ctest, git
 from .build import (
     BuildClock,
     CompilationDatabase,
+    built_with,
     CompileCommand,
     OtherPrograms,
     Target,
@@ -30,7 +31,13 @@ from .build import (
     target_artifacts,
 )
 from .build_cache import BuildFailureCache, cache_path
-from .compile_time import NOT_COMPILE_TIME, compile_time_only_lines, error_messages, is_constant_evaluation_failure
+from .compile_time import (
+    NOT_COMPILE_TIME,
+    compile_time_only_lines,
+    constexpr_function_lines,
+    error_messages,
+    is_constant_evaluation_failure,
+)
 from .config import CONFIG_FILE, Config, load_config
 from .console import BOLD, DIM, RED, STATE_STYLES, YELLOW, UiMode, create_console, plural, score_style
 from .diagnostics import is_rejected_by_the_toolchain, rejecting_warnings
@@ -297,6 +304,9 @@ class Runner:
         self.sites: dict[str, list[OperatorSite]] = {}
         self.test_targets: dict[str, Target] = {}
         self.test_headers: frozenset[Path] = frozenset()
+        self.compiled_files: dict[str, frozenset[Path]] = {}
+        # The files with `constexpr` functions among those no test executes a line of; None for a file without.
+        self.compile_time_files: dict[Path, SourceFile | None] = {}
         # The files some test executes that are not mutated because they are code of the tests.
         self.set_aside: set[str] = set()
         self.other_programs = OtherPrograms()
@@ -382,6 +392,7 @@ class Runner:
             f"`cmake --build {self.build_dir}` fails before any mutation",
         )
         self.test_targets = self.find_test_targets()
+        self.compiled_files = self.find_compiled_files()
         self.test_headers = self.find_test_headers()
         self.load_build_cache()
         if self.options.since is not None:
@@ -428,12 +439,15 @@ class Runner:
             if executable in artifacts
         }
 
-    def find_test_headers(self) -> frozenset[Path]:
-        """The headers that are code of the test programs, from what the build, now up to date, was compiled from."""
+    def find_compiled_files(self) -> dict[str, frozenset[Path]]:
+        """What each target was compiled from, as the build, now up to date, recorded it."""
         compiled = compiled_from(self.build_dir, read_cmake_cache(self.build_dir))
-        targets = self.other_programs.targets
+        return files_by_target(self.other_programs.targets.values(), compiled)
+
+    def find_test_headers(self) -> frozenset[Path]:
+        """The headers that are code of the test programs."""
         programs = {target.name for target in self.test_targets.values()}
-        return headers_of_test_programs(targets, programs, files_by_target(targets.values(), compiled), self.source_dir)
+        return headers_of_test_programs(self.other_programs.targets, programs, self.compiled_files, self.source_dir)
 
     def target_for(self, test: str) -> str | None:
         """The CMake target that builds the program `test` runs; None rebuilds everything."""
@@ -527,10 +541,41 @@ class Runner:
             if resolved in test_code:
                 set_aside.append(relative)
                 continue
-            text = resolved.read_bytes().decode(SOURCE_ENCODING, SOURCE_ERRORS)
-            files.append(SourceFile(resolved, relative, text, file_coverage))
+            files.append(SourceFile(resolved, relative, self.read_source(resolved), file_coverage))
         self.note_test_code(test, set_aside)
+        covered = {path.resolve() for path in coverage}
+        files += self.files_only_the_compiler_evaluates(test, covered | test_code)
         return sorted(files, key=lambda file: file.relative)
+
+    @staticmethod
+    def read_source(path: Path) -> str:
+        return path.read_bytes().decode(SOURCE_ENCODING, SOURCE_ERRORS)
+
+    def files_only_the_compiler_evaluates(self, test: str, known: Collection[Path]) -> list[SourceFile]:
+        """The files with `constexpr` functions that the program of `test` is compiled from and runs no line of.
+
+        Coverage data names the files with code that ran, or could have. A function that only a `static_assert`
+        calls leaves none, so a header of such functions is found from what the build compiled, where `known` are
+        the files already dealt with.
+        """
+        target = self.test_targets.get(test)
+        if target is None:
+            return []
+        names = built_with(target, self.other_programs.targets)
+        files = {file for name in names for file in self.compiled_files.get(name, ())} - set(known)
+        return [source for source in map(self.compile_time_file, sorted(files)) if source is not None]
+
+    def compile_time_file(self, path: Path) -> SourceFile | None:
+        """`path` as a source without coverage, if it is a project file to mutate with a `constexpr` function."""
+        if path not in self.compile_time_files:
+            self.compile_time_files[path] = self.read_compile_time_file(path)
+        return self.compile_time_files[path]
+
+    def read_compile_time_file(self, path: Path) -> SourceFile | None:
+        if not self.is_project_source(path) or not path.is_file() or self.config.is_excluded(self.relative(path)):
+            return None
+        text = self.read_source(path)
+        return SourceFile(path, self.relative(path), text, FileCoverage()) if constexpr_function_lines(text) else None
 
     def sites_for(self, source: SourceFile) -> list[OperatorSite]:
         """The operators the engine finds in `source`, found once per run since every test restores the sources."""
@@ -580,7 +625,8 @@ class Runner:
 
     def plan_mutants(self, sources: Sequence[SourceFile]) -> list[PlannedMutant]:
         executed = sum(len(source.coverage.executed_lines()) for source in sources)
-        self.console.step(f"coverage: {plural(executed, 'executed line')} in {plural(len(sources), 'project file')}")
+        covered = sum(1 for source in sources if source.coverage.lines)
+        self.console.step(f"coverage: {plural(executed, 'executed line')} in {plural(covered, 'project file')}")
         planned: list[PlannedMutant] = []
         for source in sources:
             suppressed = suppressions(source.text, self.config.arid)
@@ -1163,6 +1209,7 @@ class Runner:
         raise StrainError(
             "no mutant was generated for any test, so nothing was mutation tested; check that the tests pass, that "
             f"the build writes coverage data and that {CONFIG_FILE} does not exclude every source"
+            + "".join(f". {note}" for note in self.compile_time_notes())
             + self.set_aside_hint()
         )
 
