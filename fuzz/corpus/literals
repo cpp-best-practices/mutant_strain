@@ -1,0 +1,5 @@
+Aauto n = 1'000'000 + 0x1Fp-3 + .5e+10f + 0b1010u + 42_km;
+auto s = u8"quote \" and \\ slash" "next";
+auto c = L'\'' + '\n';
+auto raw = R"delim(a + b )" still inside)delim";
+auto plain = uR"(x - y)";

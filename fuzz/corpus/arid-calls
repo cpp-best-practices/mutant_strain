@@ -1,0 +1,6 @@
+Avoid report(int a, int b) {
+    std::cout << a + b << "sum" << std::endl;
+    LOG_INFO(a - b,
+             a * b);
+    assert(a < b); std::ranges::sort(v); std::
+}

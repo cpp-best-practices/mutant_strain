@@ -3,6 +3,12 @@
 So does every call an `arid` pattern suppresses.
 
 Run it as `python fuzz/fuzz_mutators.py -max_total_time=60`; any libFuzzer option works.
+
+Name `fuzz/corpus` before the options to start from the seeds, as CI does. libFuzzer writes the inputs it finds into
+the first folder it is given: name one of your own before `fuzz/corpus` to keep them apart from the seeds.
+
+atheris takes the first byte of an input for the encoding of the rest, so a seed is not a source file as it is: it
+starts with `A`, which has the rest read as ASCII, or with the byte 2, which has it read as UTF-16.
 """
 
 import sys

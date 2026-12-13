@@ -1,0 +1,7 @@
+Aint f(int a, int b) {
+    // a + b in a line comment
+    /* a - b in a
+       block comment */
+    return a + b; // mutate-off
+}
+/* never closed: a * b

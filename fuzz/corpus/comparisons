@@ -1,0 +1,2 @@
+Abool between(int low, int value, int high) { return low <= value && value < high || value == high; }
+bool differs(int a, int b) { return a != b && !(a >= b) && a > 0; }

@@ -1,0 +1,4 @@
+Avoid step(int& total, int by) {
+    total += by; total -= 1; total *= 2; total /= by; total %= 7;
+    ++total; total--;
+}
