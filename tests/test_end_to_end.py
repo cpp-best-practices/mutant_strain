@@ -184,6 +184,14 @@ int main()
   return all(true, true, true) ? 0 : 1;
 }
 """
+# What a library that works at compile time is made of: no test executes a line of it, so no coverage data names it.
+HEADER_ONLY_EVALUATED_AT_COMPILE_TIME = """#ifndef TWICE_HPP
+#define TWICE_HPP
+
+constexpr int twice(int value) { return value * 2; }
+
+#endif
+"""
 # square is checked only by a static_assert, so no test executes it; first_of's `*` mutated to `/` is invalid code.
 COMPILE_TIME_HEADER = "[[nodiscard]] int add(int lhs, int rhs);\n"
 COMPILE_TIME_SOURCE = """#include "sample.hpp"
@@ -1026,6 +1034,49 @@ class EndToEndTest(unittest.TestCase):
         self.assertRegex(stdout, r"static assertion failed[^\n]*, known from the cache")
         self.assertIn("rejected by -fsyntax-only, known from the cache", stdout)
 
+    def use_a_header_that_only_a_static_assert_evaluates(self) -> None:
+        (self.root / "include" / "twice.hpp").write_text(HEADER_ONLY_EVALUATED_AT_COMPILE_TIME)
+        tests = self.root / "tests" / "sample_tests.cpp"
+        tests.write_text('#include "twice.hpp"\n' + tests.read_text() + "static_assert(twice(3) == 6);\n")
+        configure_project(self.root, self.build_dir)
+
+    def test_a_header_that_no_test_executes_a_line_of_is_reported_as_not_mutated(self) -> None:
+        self.use_a_header_that_only_a_static_assert_evaluates()
+
+        exit_code, stdout, stderr = self.run_sample_tests("lexer")
+
+        self.assertEqual(exit_code, 0, stdout + stderr)
+        self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES)
+        self.assertIn("include/twice.hpp:4: not mutated: evaluated at compile time only", stdout)
+        self.assertIn("1 line not mutated: evaluated at compile time only; mutate them with --compile-time", stdout)
+        # The header is found from what the test program includes: no coverage data names it.
+        self.assertIn("✓ coverage: 9 executed lines in 1 project file\n", stdout)
+
+    def test_a_header_that_no_test_executes_a_line_of_is_mutated_at_compile_time(self) -> None:
+        self.use_a_header_that_only_a_static_assert_evaluates()
+
+        for strategy in ("per-test", "per-mutant"):
+            with self.subTest(strategy=strategy):
+                exit_code, stdout, stderr = run_strain(
+                    *("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir)),
+                    *("-R", "^sample_tests$", "--engine", "lexer", "--compile-time", "--strategy", strategy),
+                )
+
+                self.assertEqual(exit_code, 0, stdout + stderr)
+                report = json.loads((self.report_dir / "report.json").read_text())
+                self.assertEqual(list(report["files"]), ["include/twice.hpp", "src/sample.cpp"])
+                self.assertEqual(
+                    [
+                        (mutant["location"]["start"]["line"], mutant["replacement"], mutant["statusReason"])
+                        for mutant in report["files"]["include/twice.hpp"]["mutants"]
+                    ],
+                    [(4, "/", "killed_at_compile_time")],
+                )
+                self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES)
+                self.assertEqual(
+                    (self.root / "include" / "twice.hpp").read_text(), HEADER_ONLY_EVALUATED_AT_COMPILE_TIME
+                )
+
     def test_a_source_folder_that_is_no_git_repository_is_refused_with_what_to_do(self) -> None:
         run_checked("cmake", "-S", self.root, "-B", self.build_dir, cwd=self.root)
 
@@ -1121,6 +1172,55 @@ class CProjectTest(unittest.TestCase):
         self.assertEqual(exit_code, 2)
         self.assertIn("add --coverage to CMAKE_C_FLAGS and CMAKE_EXE_LINKER_FLAGS:", stderr)
         self.assertNotIn("CMAKE_CXX_FLAGS", stderr)
+
+
+# The project of the issue: all of its code is a header, and all of its tests are static_asserts.
+COMPILE_TIME_PROJECT = {
+    "CMakeLists.txt": """cmake_minimum_required(VERSION 3.14)
+project(compile_time LANGUAGES CXX)
+enable_testing()
+add_library(mathlib INTERFACE)
+target_include_directories(mathlib INTERFACE include)
+add_executable(static_tests tests/static_tests.cpp)
+target_link_libraries(static_tests PRIVATE mathlib)
+add_test(NAME static_tests COMMAND static_tests)
+""",
+    "include/twice.hpp": HEADER_ONLY_EVALUATED_AT_COMPILE_TIME,
+    "tests/static_tests.cpp": '#include "twice.hpp"\n\nstatic_assert(twice(3) == 6);\n\nint main() { return 0; }\n',
+}
+
+
+@unittest.skipUnless(all(shutil.which(tool) for tool in TOOLS), "needs cmake, ctest, g++, gcov and git")
+class CompileTimeProjectTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "project"
+        for name, text in COMPILE_TIME_PROJECT.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text(text)
+        self.build_dir = Path(self._tmp.name) / "build"
+        configure_project(self.root, self.build_dir)
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def run_strain(self, *options: str) -> tuple[int, str, str]:
+        report = str(Path(self._tmp.name) / "report")
+        return run_strain("--build-dir", str(self.build_dir), "--report-dir", report, "--engine", "lexer", *options)
+
+    def test_a_run_that_mutates_nothing_says_what_only_the_compiler_evaluates(self) -> None:
+        exit_code, stdout, stderr = self.run_strain()
+
+        self.assertEqual(exit_code, 2, stdout + stderr)
+        self.assertIn("no mutant was generated for any test", stderr)
+        self.assertIn("1 line not mutated: evaluated at compile time only; mutate them with --compile-time", stderr)
+
+    def test_its_mutants_are_killed_at_compile_time(self) -> None:
+        exit_code, stdout, stderr = self.run_strain("--compile-time")
+
+        self.assertEqual(exit_code, 0, stdout + stderr)
+        self.assertRegex(stdout, r"killed_at_compile_time +include/twice\.hpp:4:\d+ \[aor\] `\*` → `/`")
+        self.assertIn("mutation score 100.0%", stdout)
 
 
 if __name__ == "__main__":

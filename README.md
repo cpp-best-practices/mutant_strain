@@ -206,6 +206,7 @@ mutant_strain run --safety-nets=warn
 | `--since <ref>` | | Mutate only lines changed since a git ref |
 | `--strategy` | `per-test` | `per-test`, or `per-mutant`: build each mutant once and run its covering tests, fastest first, until one detects it |
 | `--skip-killed` | off | Skip mutants an earlier test already killed; a test that was not given every mutant has no score of its own, and its line counts the skipped ones |
+| `--compile-time` | off | Also mutate `constexpr` and `consteval` code that no test executes, in every file a test program is compiled from, including a header that only `static_assert`s exercise; a failed `static_assert` kills the mutant. Without it, the run lists those lines as not mutated |
 | `--no-build-cache` | off | Don't reuse or save the [build cache](#build-cache) |
 | `--engine` | `auto` | `cppcheck`, `tree-sitter`, `lexer` |
 | `--coverage` | `auto` | `gcov`, `llvm-cov`, `lcov`, `gcovr` |
