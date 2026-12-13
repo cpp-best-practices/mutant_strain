@@ -140,6 +140,8 @@ int main()
 """
 # The sum is only there to be passed to a call that strain.toml names as arid; the difference is the result.
 ARID_CALL_BESIDE_OTHER_CODE = "\nint difference(int a, int b) { static_cast<void>(offset(a + b)); return a - b; }\n"
+# As jsoncpp does by default: the build runs the unit tests once their program is linked.
+TEST_AS_A_POST_BUILD_STEP = "\nadd_custom_command(TARGET sample_tests POST_BUILD COMMAND sample_tests)\n"
 # Either `&&` mutated to `||` is valid C++ that -Wparentheses warns about.
 ALL_OF_THREE = "\nbool all(bool a, bool b, bool c) { return a && b && c; }\n"
 ALL_OF_THREE_TEST = """#include "sample.hpp"
@@ -562,6 +564,33 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(self.mutant_states()[-2:], [(22, "aor", "-", "ignored"), (22, "aor", "+", "killed")])
         self.assertRegex(stdout, r"ignored +src/sample\.cpp:22:\d+ .* inside a call that an arid pattern matches")
         self.assertRegex(stdout, r"ignored +src/sample\.cpp:15:\d+ .* line suppressed by a mutate-off comment")
+
+    def test_a_mutant_that_a_test_run_by_the_build_itself_detects_is_killed(self) -> None:
+        cmake_lists = self.root / "CMakeLists.txt"
+        cmake_lists.write_text(cmake_lists.read_text() + TEST_AS_A_POST_BUILD_STEP)
+        configure_project(self.root, self.build_dir)
+        for strategy in ("per-test", "per-mutant"):
+            with self.subTest(strategy=strategy):
+                exit_code, stdout, stderr = run_strain(
+                    "--build-dir",
+                    str(self.build_dir),
+                    "--report-dir",
+                    str(self.report_dir),
+                    "--engine",
+                    "lexer",
+                    "-R",
+                    "^sample_tests$",
+                    "--strategy",
+                    strategy,
+                )
+
+                self.assertEqual(exit_code, 0, stdout + stderr)
+                # As when CTest runs the test: the build of each detected mutant fails, but not for a compile error.
+                self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES)
+                self.assertRegex(stdout, r"killed +src/sample\.cpp:3:\d+ .* the build failed when it ran sample_tests")
+                self.assertRegex(stdout, r"killed_by_sanitizer +src/sample\.cpp:13:\d+ .* a step of the build failed")
+                self.assertEqual(stderr.count("warning: the build runs the project's own code"), 1, stderr)
+                self.assertEqual((self.root / "src" / "sample.cpp").read_bytes(), self.original_source)
 
     def test_the_per_mutant_strategy_uses_the_build_cache(self) -> None:
         configure_project(self.root, self.build_dir)

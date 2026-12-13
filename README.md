@@ -147,7 +147,7 @@ For each selected test:
 3. For each mutant:
    1. Mutate the source, with the original saved to a journal first.
    2. Reject it early if `-fsyntax-only` fails, or without touching the source if it is [known to break the build](#build-cache).
-   3. Rebuild incrementally with `cmake --build`.
+   3. Rebuild incrementally with `cmake --build`. If the build itself runs the project's code, such as unit tests in a post-build step, a mutant that fails there is `killed` by the build; strain warns once, because such a step has no timeout and tests every mutant twice.
    4. Run the test and classify the result.
    5. Restore the file, always, even on Ctrl-C.
 

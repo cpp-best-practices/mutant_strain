@@ -24,6 +24,7 @@ from .build import (
     build_command,
     generator_warning,
     parallel_jobs,
+    programs_run,
     read_cmake_cache,
     read_cxx_compiler,
     target_artifacts,
@@ -32,7 +33,7 @@ from .build_cache import BuildFailureCache, cache_path
 from .compile_time import NOT_COMPILE_TIME, compile_time_only_lines, error_messages, is_constant_evaluation_failure
 from .config import CONFIG_FILE, Config, load_config
 from .console import BOLD, DIM, RED, STATE_STYLES, YELLOW, UiMode, create_console, plural, score_style
-from .diagnostics import rejecting_warnings
+from .diagnostics import is_rejected_by_the_toolchain, rejecting_warnings
 from .coverage import FileCoverage, GcovCoverage
 from .estimate import BuildTimes, Eta, Order, format_eta
 from .journal import Journal
@@ -73,6 +74,7 @@ from .results import (
     baseline_problem,
     classify_run,
     combine,
+    has_sanitizer_report,
     mutation_score,
 )
 from .prerequisites import gcov_version_text, no_coverage_data, prerequisite_problems
@@ -286,6 +288,7 @@ class Runner:
         self.test_targets: dict[str, Target] = {}
         self.other_programs = OtherPrograms()
         self.build_is_mutated = False
+        self.warned_that_the_build_runs_code = False
         self.coverage_verified = False
         self.build_jobs: int | None = None
         self.build_times = BuildTimes()
@@ -578,6 +581,7 @@ class Runner:
     def build_mutant(self, planned: PlannedMutant, targets: Sequence[str | None], label: str) -> Outcome | None:
         """Compiles the mutated source; returns, and remembers, the outcome of a mutant that does not build."""
         start = time.monotonic()
+        started = time.time()
         failure = self.build_failure(planned, targets, label)
         self.observe_build(planned.mutant.file, time.monotonic() - start)
         if failure is None:
@@ -592,8 +596,43 @@ class Runner:
             reason = f"rejected by {', '.join(warnings)}"
             self.build_failures.add_warning_rejection(planned.mutant, reason)
             return Outcome(MutantState.REJECTED_BY_WARNING, detail=reason)
+        detected = self.detected_by_the_build(diagnostics, started)
+        if detected is not None:
+            return detected
         self.build_failures.add(planned.mutant, detail)
         return Outcome(MutantState.COMPILE_ERROR, detail=detail)
+
+    def detected_by_the_build(self, output: str, started: float) -> Outcome | None:
+        """The outcome of a mutant that a step of its build detected, or None when the build just does not build.
+
+        Some builds run the project's own code, most often the unit tests once their program is linked. A mutant
+        they detect fails the build, with no error from the compiler or the linker. That the project's code ran
+        shows in the coverage data it wrote since the build `started`, or in the report of the sanitizer that
+        stopped it.
+        """
+        if is_rejected_by_the_toolchain(output):
+            return None
+        written = [data_file for data_file in self.coverage.data_files() if data_file.stat().st_mtime > started]
+        by_sanitizer = has_sanitizer_report(output)
+        if not written and not by_sanitizer:
+            return None
+        programs = ", ".join(programs_run(self.other_programs.targets, written, None))
+        self.warn_that_the_build_runs_code(programs)
+        return Outcome(
+            MutantState.KILLED_BY_SANITIZER if by_sanitizer else MutantState.KILLED,
+            detail=f"the build failed when it ran {programs}" if programs else "a step of the build failed",
+        )
+
+    def warn_that_the_build_runs_code(self, programs: str) -> None:
+        if self.warned_that_the_build_runs_code:
+            return
+        self.warned_that_the_build_runs_code = True
+        which = f" ({programs})" if programs else ""
+        self.console.warn(
+            f"the build runs the project's own code as one of its steps{which}, and a mutant that fails there fails "
+            "the build. It counts as killed, but nothing times it out and each one costs a build and a run: "
+            "configure the build without that step if the project has an option for it"
+        )
 
     def observe_build(self, file: str, seconds: float) -> None:
         self.build_times.observe(file, seconds)
