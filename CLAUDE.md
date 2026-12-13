@@ -1,6 +1,6 @@
 # Working on mutant_strain
 
-Build and test: `pip install -e . && pytest`
+Build and test: `pip install -e '.[ui]' pytest setuptools && pytest` (the README's Contributing section says why)
 
 ## Changing the `--ui live` TUI
 
