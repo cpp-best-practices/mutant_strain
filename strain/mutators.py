@@ -3,6 +3,7 @@
 import enum
 import fnmatch
 import hashlib
+import re
 from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 
@@ -72,6 +73,8 @@ NON_OPERAND_KEYWORDS = frozenset(
 TEMPLATE_ARGUMENT_TOKENS = frozenset({"::", ",", "*", "&", "<", ">", ">>", "...", "(", ")"})
 
 MUTATE_OFF = "mutate-off"
+# A name, in a string that holds one letter for each token: see `_letter`.
+QUALIFIED_NAME = re.compile(r"n(?::n)*")
 
 
 class Engine(enum.StrEnum):
@@ -242,22 +245,17 @@ def apply_mutant(source: str, mutant: Mutant) -> str:
 
 def _qualified_names(tokens: Sequence[Token]) -> Iterator[tuple[int, int, str]]:
     """Each name of `tokens`, `a` or `a::b::c`, with where it starts and where its last token is."""
-    index = 0
-    while index < len(tokens):
-        if tokens[index].kind is not TokenKind.IDENTIFIER:
-            index += 1
-            continue
-        start = index
-        parts = [tokens[index].text]
-        while _is_operator(tokens, index + 1, "::") and _is_identifier(tokens, index + 2):
-            index += 2
-            parts.append(tokens[index].text)
-        yield start, index, "::".join(parts)
-        index += 1
+    letters = "".join(_letter(token) for token in tokens)
+    for name in QUALIFIED_NAME.finditer(letters):
+        parts = tokens[name.start() : name.end() : 2]
+        yield name.start(), name.end() - 1, "::".join(part.text for part in parts)
 
 
-def _is_identifier(tokens: Sequence[Token], index: int) -> bool:
-    return index < len(tokens) and tokens[index].kind is TokenKind.IDENTIFIER
+def _letter(token: Token) -> str:
+    """What `token` is to a qualified name: `n` for a name, `:` for the `::` between two, `.` for anything else."""
+    if token.kind is TokenKind.IDENTIFIER:
+        return "n"
+    return ":" if token.kind is TokenKind.OPERATOR and token.text == "::" else "."
 
 
 def _is_operator(tokens: Sequence[Token], index: int, text: str) -> bool:
