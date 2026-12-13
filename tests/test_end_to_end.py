@@ -28,7 +28,12 @@ def run_checked(*command: str | Path, cwd: Path) -> None:
 
 
 def configure_project(
-    root: Path, build_dir: Path, cxx_flags: str = CXX_FLAGS, build_type: str = "Debug", linker_flags: str = LINKER_FLAGS
+    root: Path,
+    build_dir: Path,
+    cxx_flags: str = CXX_FLAGS,
+    build_type: str = "Debug",
+    linker_flags: str = LINKER_FLAGS,
+    generator: str | None = None,
 ) -> None:
     run_checked("git", "init", "-q", cwd=root)
     run_checked("git", "add", ".", cwd=root)
@@ -45,6 +50,7 @@ def configure_project(
         "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
         f"-DCMAKE_CXX_FLAGS={cxx_flags}",
         f"-DCMAKE_EXE_LINKER_FLAGS={linker_flags}",
+        *(() if generator is None else ("-G", generator)),
         cwd=root,
     )
     run_checked("cmake", "--build", build_dir, cwd=root)
@@ -140,6 +146,14 @@ int main()
 """
 # The sum is only there to be passed to a call that strain.toml names as arid; the difference is the result.
 ARID_CALL_BESIDE_OTHER_CODE = "\nint difference(int a, int b) { static_cast<void>(offset(a + b)); return a - b; }\n"
+# What a test program keeps beside its sources: code that checks, which no target lists as a source.
+CHECKS_HEADER = """#ifndef CHECKS_HPP
+#define CHECKS_HPP
+
+inline bool same(int actual, int expected) { return actual == expected; }
+
+#endif
+"""
 # A program of the project itself, which tests start with arguments: it is the code under test, not a test program.
 TOOL_SOURCE = """#include "sample.hpp"
 
@@ -333,6 +347,29 @@ class EndToEndTest(unittest.TestCase):
         self.assertNotIn("tests/sample_tests.cpp:", stdout)
         self.assertIn("· test code of sample_tests, not mutated: tests/sample_tests.cpp", stdout)
         self.assertIn("· test code of other_tests, not mutated: tests/other_tests.cpp", stdout)
+
+    def assert_a_header_of_the_test_program_is_not_mutated(self, generator: str) -> None:
+        (self.root / "strain.toml").unlink()
+        (self.root / "tests" / "checks.hpp").write_text(CHECKS_HEADER)
+        tests = self.root / "tests" / "sample_tests.cpp"
+        tests.write_text(
+            '#include "checks.hpp"\n' + tests.read_text().replace("  return 0;", "  return same(add(2, 3), 5) ? 0 : 1;")
+        )
+        configure_project(self.root, self.build_dir, generator=generator)
+
+        exit_code, stdout, stderr = self.run_sample_tests("lexer")
+
+        self.assertEqual(exit_code, 0, stdout + stderr)
+        report = json.loads((self.report_dir / "report.json").read_text())
+        self.assertEqual(list(report["files"]), ["src/sample.cpp"])
+        self.assertIn("· test code of sample_tests, not mutated: tests/checks.hpp, tests/sample_tests.cpp", stdout)
+
+    def test_a_header_of_the_test_program_is_not_mutated(self) -> None:
+        self.assert_a_header_of_the_test_program_is_not_mutated("Unix Makefiles")
+
+    @unittest.skipUnless(shutil.which("ninja"), "needs ninja on PATH")
+    def test_a_header_of_the_test_program_is_not_mutated_in_a_ninja_build(self) -> None:
+        self.assert_a_header_of_the_test_program_is_not_mutated("Ninja")
 
     def add_a_tool_that_tests_start(self) -> None:
         (self.root / "src" / "tool.cpp").write_text(TOOL_SOURCE)

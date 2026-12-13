@@ -215,15 +215,22 @@ class TestCodeTest(unittest.TestCase):
         self.runner.source_dir = Path("/project")
         self.runner.build_dir = Path("/build")
         self.runner.config = Config(not_test_code=("app/*",))
+        self.runner.test_headers = frozenset({Path("/project/tests/checks.hpp"), Path("/project/app/shared.hpp")})
         sources = ("/project/tests/unit.cpp", "/project/app/main.cpp", "/build/generated.cpp", "/elsewhere/glue.cpp")
         self.runner.test_targets = {"unit": Target("unit", frozenset(Path(source) for source in sources))}
 
-    def test_the_sources_of_its_program_that_the_configuration_does_not_name(self) -> None:
+    def test_the_sources_of_its_program_and_the_headers_of_the_test_programs(self) -> None:
         self.assertEqual(
             self.runner.test_code("unit"),
             # A source that the build generated, or one from outside the project, has no name a pattern could match.
             frozenset(
-                Path(file) for file in ("/project/tests/unit.cpp", "/build/generated.cpp", "/elsewhere/glue.cpp")
+                Path(file)
+                for file in (
+                    "/project/tests/unit.cpp",
+                    "/project/tests/checks.hpp",
+                    "/build/generated.cpp",
+                    "/elsewhere/glue.cpp",
+                )
             ),
         )
 
