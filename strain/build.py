@@ -2,6 +2,7 @@
 
 import itertools
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -161,10 +162,12 @@ def build(
     target: str | None = None,
     on_output: Callable[[str], None] = _discard,
     jobs: int | None = None,
+    environ: Mapping[str, str] | None = None,
 ) -> bool:
     """Builds `target` and what it depends on, or the whole build folder when there is no target.
 
-    Passes each line the build prints to `on_output` as it arrives.
+    Passes each line the build prints to `on_output` as it arrives. The steps of the build get the variables of
+    `environ` on top of the environment.
     """
     with subprocess.Popen(
         build_command(build_dir, target, jobs),
@@ -172,6 +175,7 @@ def build(
         stderr=subprocess.STDOUT,
         text=True,
         errors="replace",
+        env=None if environ is None else {**os.environ, **environ},
     ) as process:
         try:
             for line in process.stdout or ():

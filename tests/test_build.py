@@ -351,5 +351,23 @@ class TargetBuildTest(unittest.TestCase):
         self.assertFalse((self.build_dir / "other_tests").exists())
 
 
+@unittest.skipUnless(shutil.which("cmake"), "needs cmake")
+class BuildEnvironmentTest(unittest.TestCase):
+    def test_the_steps_of_a_build_get_the_variables_it_is_given_on_top_of_the_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            source, build_dir = Path(folder) / "source", Path(folder) / "build"
+            source.mkdir()
+            (source / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.16)\nproject(environment NONE)\n"
+                "add_custom_target(say ALL COMMAND ${CMAKE_COMMAND} -E environment)\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["cmake", "-S", str(source), "-B", str(build_dir)], check=True, capture_output=True)
+            lines: list[str] = []
+            self.assertTrue(build(build_dir, None, lines.append, None, {"STRAIN_SAYS": "set for the build"}))
+        self.assertIn("STRAIN_SAYS=set for the build", lines)
+        self.assertTrue(any(line.startswith("PATH=") for line in lines), lines)
+
+
 if __name__ == "__main__":
     unittest.main()

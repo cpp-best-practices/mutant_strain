@@ -1,7 +1,16 @@
+import tempfile
 import unittest
 from pathlib import Path
 
-from strain.coverage import FileCoverage, FunctionRange, LineCoverage, llvm_gcov_report, merge_gcov_json
+from strain.coverage import (
+    FileCoverage,
+    FunctionRange,
+    LineCoverage,
+    data_files_below,
+    llvm_gcov_report,
+    merge_gcov_json,
+    written_below,
+)
 
 GCOV_JSON = {
     "format_version": "2",
@@ -103,6 +112,32 @@ class LlvmGcovReportTest(unittest.TestCase):
         coverage: dict[Path, FileCoverage] = {}
         merge_gcov_json(coverage, llvm_gcov_report(LLVM_GCOV_INTERMEDIATE, Path("/work/build")))
         self.assertEqual(coverage[Path("/work/include/math.hpp")].executed_lines(), {2})
+
+
+class DataWrittenElsewhereTest(unittest.TestCase):
+    """Coverage data that instrumented code writes below a folder of its own, not beside its object files."""
+
+    def test_the_runtime_of_gcov_is_told_the_folder_and_to_keep_the_whole_path_below_it(self) -> None:
+        self.assertEqual(written_below(Path("/work/aside")), {"GCOV_PREFIX": "/work/aside", "GCOV_PREFIX_STRIP": "0"})
+
+    def test_a_data_file_below_the_folder_is_named_by_the_path_it_would_have_had_beside_its_object(self) -> None:
+        with tempfile.TemporaryDirectory() as aside:
+            folder = Path(aside).resolve()
+            objects = Path(*Path("/work/build/CMakeFiles/lib.dir/src").parts[1:])
+            (folder / objects).mkdir(parents=True)
+            for name in ("math.cpp.gcda", "abs.cpp.gcda", "math.cpp.gcno"):
+                (folder / objects / name).write_bytes(b"")
+            self.assertEqual(
+                data_files_below(folder),
+                [
+                    Path("/work/build/CMakeFiles/lib.dir/src/abs.cpp.gcda"),
+                    Path("/work/build/CMakeFiles/lib.dir/src/math.cpp.gcda"),
+                ],
+            )
+
+    def test_a_folder_that_nothing_wrote_below_holds_no_data_file(self) -> None:
+        with tempfile.TemporaryDirectory() as aside:
+            self.assertEqual(data_files_below(Path(aside)), [])
 
 
 if __name__ == "__main__":

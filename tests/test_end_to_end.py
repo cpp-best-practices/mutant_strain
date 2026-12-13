@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import re
 import shutil
 import subprocess
 import tempfile
@@ -663,7 +664,9 @@ class EndToEndTest(unittest.TestCase):
                     [(22, "lcr", "||", "rejected_by_warning"), (22, "lcr", "||", "rejected_by_warning")],
                 )
                 cached = ", known from the cache" if attempt == "from the cache" else ""
-                self.assertEqual(stdout.count(f"rejected by -Werror=parentheses{cached}  id "), 2, stdout)
+                # GCC warns with -Wparentheses, and Clang with the part of it that it calls -Wlogical-op-parentheses.
+                rejected = rf"rejected by -Werror=(?:logical-op-)?parentheses{cached}  id "
+                self.assertEqual(len(re.findall(rejected, stdout)), 2, stdout)
                 self.assertRegex(stdout, r"mutants +\d+ .*compile_error 2  rejected_by_warning 2")
                 report = json.loads((self.report_dir / "report.json").read_text())
                 statuses = {mutant["status"] for mutant in report["files"]["src/sample.cpp"]["mutants"][-2:]}
@@ -1049,8 +1052,9 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES)
         self.assertIn("include/twice.hpp:4: not mutated: evaluated at compile time only", stdout)
         self.assertIn("1 line not mutated: evaluated at compile time only; mutate them with --compile-time", stdout)
-        # The header is found from what the test program includes: no coverage data names it.
-        self.assertIn("✓ coverage: 9 executed lines in 1 project file\n", stdout)
+        # The header is found from what the test program includes: no coverage data names it. How many lines of
+        # the one file that has data count as executed differs between GCC's gcov and LLVM's.
+        self.assertRegex(stdout, r"✓ coverage: \d+ executed lines in 1 project file\n")
 
     def test_a_header_that_no_test_executes_a_line_of_is_mutated_at_compile_time(self) -> None:
         self.use_a_header_that_only_a_static_assert_evaluates()
