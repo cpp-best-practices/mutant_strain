@@ -268,6 +268,10 @@ class Runner:
         self.coverage = GcovCoverage(self.build_dir)
         self.config = Config()
         self.database = CompilationDatabase([])
+        self.know_nothing_yet()
+
+    def know_nothing_yet(self) -> None:
+        """What a run finds out as it goes, from the checks before the first mutant to the results of the last."""
         self.since: dict[str, set[int]] | None = None
         self.killed: set[str] = set()
         self.build_failures = BuildFailureCache()
