@@ -140,6 +140,23 @@ int main()
 """
 # The sum is only there to be passed to a call that strain.toml names as arid; the difference is the result.
 ARID_CALL_BESIDE_OTHER_CODE = "\nint difference(int a, int b) { static_cast<void>(offset(a + b)); return a - b; }\n"
+# A program of the project itself, which tests start with arguments: it is the code under test, not a test program.
+TOOL_SOURCE = """#include "sample.hpp"
+
+#include <cstdlib>
+
+int main(int argc, char** argv)
+{
+  if (argc != 3) { return 0; }
+  return add(std::atoi(argv[1]), std::atoi(argv[2])) == 5 ? 0 : 1;
+}
+"""
+TOOL_TARGET = """
+add_executable(tool src/tool.cpp)
+target_link_libraries(tool PRIVATE sample)
+add_test(NAME tool.adds COMMAND tool 2 3)
+add_test(NAME tool.runs COMMAND tool)
+"""
 # As jsoncpp does by default: the build runs the unit tests once their program is linked.
 TEST_AS_A_POST_BUILD_STEP = "\nadd_custom_command(TARGET sample_tests POST_BUILD COMMAND sample_tests)\n"
 # Either `&&` mutated to `||` is valid C++ that -Wparentheses warns about.
@@ -313,7 +330,67 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(exit_code, 0, stdout)
         report = json.loads((self.report_dir / "report.json").read_text())
         self.assertEqual(list(report["files"]), ["src/sample.cpp"])
-        self.assertNotIn("tests/sample_tests.cpp", stdout)
+        self.assertNotIn("tests/sample_tests.cpp:", stdout)
+        self.assertIn("· test code of sample_tests, not mutated: tests/sample_tests.cpp", stdout)
+        self.assertIn("· test code of other_tests, not mutated: tests/other_tests.cpp", stdout)
+
+    def add_a_tool_that_tests_start(self) -> None:
+        (self.root / "src" / "tool.cpp").write_text(TOOL_SOURCE)
+        cmake_lists = self.root / "CMakeLists.txt"
+        cmake_lists.write_text(cmake_lists.read_text() + TOOL_TARGET)
+
+    def run_tool_tests(self, pattern: str) -> tuple[int, str, str]:
+        return run_strain(
+            "--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir), "-R", pattern, "--engine", "lexer"
+        )
+
+    def test_the_run_says_that_it_sets_aside_the_sources_of_a_program_that_a_test_starts(self) -> None:
+        self.add_a_tool_that_tests_start()
+        configure_project(self.root, self.build_dir)
+        for strategy in ("per-test", "per-mutant"):
+            with self.subTest(strategy=strategy):
+                exit_code, stdout, stderr = run_strain(
+                    "--build-dir",
+                    str(self.build_dir),
+                    "--report-dir",
+                    str(self.report_dir),
+                    "-R",
+                    r"^tool\.adds$",
+                    "--engine",
+                    "lexer",
+                    "--strategy",
+                    strategy,
+                )
+
+                self.assertEqual(exit_code, 0, stdout + stderr)
+                self.assertIn("· test code of tool, not mutated: src/tool.cpp", stdout)
+                report = json.loads((self.report_dir / "report.json").read_text())
+                self.assertEqual(list(report["files"]), ["src/sample.cpp"])
+
+    def test_strain_toml_names_the_sources_of_a_program_that_are_not_test_code(self) -> None:
+        self.add_a_tool_that_tests_start()
+        (self.root / "strain.toml").write_text('exclude = ["tests/**"]\nnot_test_code = ["src/tool.*"]\n')
+        configure_project(self.root, self.build_dir)
+
+        exit_code, stdout, stderr = self.run_tool_tests(r"^tool\.adds$")
+
+        self.assertEqual(exit_code, 0, stdout + stderr)
+        self.assertNotIn("test code of tool", stdout)
+        report = json.loads((self.report_dir / "report.json").read_text())
+        self.assertEqual(list(report["files"]), ["src/sample.cpp", "src/tool.cpp"])
+        self.assertIn("· src/tool.cpp: 2 mutants on 2 lines", stdout)
+        self.assertRegex(stdout, r"killed +src/tool\.cpp:8:\d+ \[ror\] `==` → `!=`")
+
+    def test_a_run_that_mutates_nothing_names_what_it_set_aside_as_test_code(self) -> None:
+        self.add_a_tool_that_tests_start()
+        configure_project(self.root, self.build_dir)
+
+        exit_code, stdout, stderr = self.run_tool_tests(r"^tool\.runs$")
+
+        self.assertEqual(exit_code, 2, stdout + stderr)
+        self.assertIn("no mutant was generated for any test", stderr)
+        self.assertIn("as test code, because a test runs the program they are built into: src/tool.cpp", stderr)
+        self.assertIn("not_test_code", stderr)
 
     @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
     def test_cppcheck_engine_does_not_mutate_test_code(self) -> None:
