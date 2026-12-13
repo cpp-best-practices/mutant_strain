@@ -1,0 +1,7 @@
+A#include <vector>
+#define ADD(a, b) \
+    ((a) + (b))
+#if X > 1 && Y < 2
+  # pragma once
+#endif
+int n = ADD(1, 2) - 3; int m = a # b ## c;

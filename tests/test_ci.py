@@ -13,6 +13,8 @@ FULL_COMMIT = re.compile(r"@[0-9a-f]{40}")
 README = ROOT / "README.md"
 MUTMUT = importlib.util.find_spec("mutmut")
 LOCK_FILE = re.compile(r"-r (requirements-[\w-]+\.txt)")
+# The first byte of an input for the fuzz target: an odd one has atheris read the rest as ASCII, this even one as UTF-16.
+ASCII_SEED, UTF16_SEED = b"A", b"\x02"
 PINNED_WITH_A_HASH = re.compile(r"(?m)^([\w.-]+)==[\w.]+ \\\n +--hash=sha256:[0-9a-f]{64}")
 
 
@@ -133,6 +135,12 @@ class LockFilesTest(unittest.TestCase):
         self.assertEqual(sorted(audited[1].split()), sorted(lock.name for lock in ROOT.glob("requirements-*.txt")))
 
 
+def seeds() -> list[Path]:
+    """The inputs that the fuzzing job starts from."""
+    corpus = ROOT / "fuzz" / "corpus"
+    return sorted(path for path in corpus.iterdir() if path.is_file()) if corpus.is_dir() else []
+
+
 def action_references() -> list[str]:
     return [
         match["reference"]
@@ -199,10 +207,17 @@ class ProjectValidatorFindingsTest(unittest.TestCase):
         self.assertIn("check-jsonschema --builtin-schema vendor.dependabot .github/dependabot.yml", checks)
         self.assertIn("validate-pyproject pyproject.toml", checks)
 
-    def test_ci_runs_the_atheris_fuzz_target(self) -> None:
+    def test_ci_runs_the_atheris_fuzz_target_from_the_seeds_the_repository_keeps(self) -> None:
         target = ROOT / "fuzz" / "fuzz_mutators.py"
         self.assertRegex(target.read_text(encoding="utf-8"), r"(?m)^\s*atheris\.Setup\(")
-        self.assertRegex(workflow_text(), r"python fuzz/fuzz_mutators\.py -max_total_time=\d+")
+        # A run that starts from nothing spends its two minutes finding out what C++ looks like.
+        self.assertRegex(workflow_text(), r"python fuzz/fuzz_mutators\.py fuzz/corpus -max_total_time=\d+")
+        self.assertTrue(seeds())
+
+    def test_every_seed_starts_with_a_byte_that_says_how_the_fuzz_target_reads_the_rest(self) -> None:
+        # atheris takes the first byte of an input for the encoding of the rest; a seed pasted as it is in a source
+        # file is read as UTF-16 or UTF-32 whenever that byte happens to be even, which leaves no C++ of it.
+        self.assertEqual([seed.name for seed in seeds() if seed.read_bytes()[:1] not in (ASCII_SEED, UTF16_SEED)], [])
 
     def test_ci_mutation_tests_the_changed_functions(self) -> None:
         self.assertIn("mutmut", pyproject()["tool"])

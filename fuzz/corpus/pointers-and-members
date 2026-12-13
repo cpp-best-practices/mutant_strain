@@ -1,0 +1,4 @@
+Aint g(S* p, S& r, int S::* m) {
+    int* q = &r.x;
+    return p->x + r.y - (*p).*m + p->*m + *q * -r.y;
+}
