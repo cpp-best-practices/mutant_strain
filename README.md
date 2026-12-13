@@ -168,6 +168,7 @@ A mutant that doesn't compile is a `compile_error` for every test, so strain bui
 | `survived` | All tests passed | Yes |
 | `skipped_unevaluated` | Operand never evaluated by this test | No |
 | `compile_error` | Didn't compile | No |
+| `rejected_by_warning` | Valid C++ that a warning the build treats as an error rejects, such as `-Werror=parentheses` | No |
 | `ignored` | Suppressed by config or `// mutate-off` | No |
 
 Survivors are labeled `not_reached` (needs a new test input) or `not_detected` (needs a stronger assertion) when branch coverage is available.

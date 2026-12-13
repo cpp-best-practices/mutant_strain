@@ -138,6 +138,17 @@ int main()
   return 0;
 }
 """
+# Either `&&` mutated to `||` is valid C++ that -Wparentheses warns about.
+ALL_OF_THREE = "\nbool all(bool a, bool b, bool c) { return a && b && c; }\n"
+ALL_OF_THREE_TEST = """#include "sample.hpp"
+
+int main()
+{
+  int values[] = { 1, 2 };
+  if (first(values) != values) { return 1; }
+  return all(true, true, true) ? 0 : 1;
+}
+"""
 # square is checked only by a static_assert, so no test executes it; first_of's `*` mutated to `/` is invalid code.
 COMPILE_TIME_HEADER = "[[nodiscard]] int add(int lhs, int rhs);\n"
 COMPILE_TIME_SOURCE = """#include "sample.hpp"
@@ -508,6 +519,30 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(second.count("rejected by -fsyntax-only, known from the cache"), 2)
         self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES)
         self.assertEqual((self.root / "src" / "sample.cpp").read_bytes(), self.original_source)
+
+    def test_a_valid_mutant_that_a_warning_of_the_build_rejects_is_told_apart_from_an_invalid_one(self) -> None:
+        source = self.root / "src" / "sample.cpp"
+        source.write_text(source.read_text() + ALL_OF_THREE)
+        header = self.root / "include" / "sample.hpp"
+        header.write_text(header.read_text().replace("#endif", "bool all(bool a, bool b, bool c);\n#endif"))
+        (self.root / "tests" / "sample_tests.cpp").write_text(ALL_OF_THREE_TEST)
+        configure_project(self.root, self.build_dir, cxx_flags=f"{CXX_FLAGS} -Wall -Werror")
+        for attempt in ("first", "from the cache"):
+            with self.subTest(attempt=attempt):
+                exit_code, stdout, _ = self.run_sample_tests("lexer")
+
+                self.assertEqual(exit_code, 0, stdout)
+                self.assertEqual(
+                    self.mutant_states()[-2:],
+                    [(22, "lcr", "||", "rejected_by_warning"), (22, "lcr", "||", "rejected_by_warning")],
+                )
+                cached = ", known from the cache" if attempt == "from the cache" else ""
+                self.assertEqual(stdout.count(f"rejected by -Werror=parentheses{cached}  id "), 2, stdout)
+                self.assertRegex(stdout, r"mutants +\d+ .*compile_error 2  rejected_by_warning 2")
+                report = json.loads((self.report_dir / "report.json").read_text())
+                statuses = {mutant["status"] for mutant in report["files"]["src/sample.cpp"]["mutants"][-2:]}
+                self.assertEqual(statuses, {"CompileError"})
+        self.assertEqual(source.read_text().count("a && b && c"), 1)
 
     def test_the_per_mutant_strategy_uses_the_build_cache(self) -> None:
         configure_project(self.root, self.build_dir)

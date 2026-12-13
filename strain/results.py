@@ -21,6 +21,7 @@ class MutantState(enum.StrEnum):
     SURVIVED = "survived"
     SKIPPED_UNEVALUATED = "skipped_unevaluated"
     COMPILE_ERROR = "compile_error"
+    REJECTED_BY_WARNING = "rejected_by_warning"
     IGNORED = "ignored"
 
 
