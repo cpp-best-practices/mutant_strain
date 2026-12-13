@@ -34,6 +34,7 @@ from .compile_time import NOT_COMPILE_TIME, compile_time_only_lines, error_messa
 from .config import CONFIG_FILE, Config, load_config
 from .console import BOLD, DIM, RED, STATE_STYLES, YELLOW, UiMode, create_console, plural, score_style
 from .diagnostics import is_rejected_by_the_toolchain, rejecting_warnings
+from .includes import compiled_from, files_by_target, headers_of_test_programs
 from .coverage import FileCoverage, GcovCoverage
 from .estimate import BuildTimes, Eta, Order, format_eta
 from .journal import Journal
@@ -295,6 +296,7 @@ class Runner:
         self.checked = False
         self.sites: dict[str, list[OperatorSite]] = {}
         self.test_targets: dict[str, Target] = {}
+        self.test_headers: frozenset[Path] = frozenset()
         # The files some test executes that are not mutated because they are code of the tests.
         self.set_aside: set[str] = set()
         self.other_programs = OtherPrograms()
@@ -380,6 +382,7 @@ class Runner:
             f"`cmake --build {self.build_dir}` fails before any mutation",
         )
         self.test_targets = self.find_test_targets()
+        self.test_headers = self.find_test_headers()
         self.load_build_cache()
         if self.options.since is not None:
             self.since = git.changed_lines(self.source_dir, self.options.since)
@@ -425,21 +428,30 @@ class Runner:
             if executable in artifacts
         }
 
+    def find_test_headers(self) -> frozenset[Path]:
+        """The headers that are code of the test programs, from what the build, now up to date, was compiled from."""
+        compiled = compiled_from(self.build_dir, read_cmake_cache(self.build_dir))
+        targets = self.other_programs.targets
+        programs = {target.name for target in self.test_targets.values()}
+        return headers_of_test_programs(targets, programs, files_by_target(targets.values(), compiled), self.source_dir)
+
     def target_for(self, test: str) -> str | None:
         """The CMake target that builds the program `test` runs; None rebuilds everything."""
         target = self.test_targets.get(test)
         return None if target is None else target.name
 
     def test_code(self, test: str) -> frozenset[Path]:
-        """The sources of the program `test` runs: they do the testing, so mutating them tests nothing.
+        """The sources of the program `test` runs, and the headers of the test programs: they do the testing, so
+        mutating them tests nothing.
 
         A test can also start a program that is itself the code under test, and nothing in the build tells the two
-        apart, so `not_test_code` in the configuration names the sources that are mutated all the same.
+        apart, so `not_test_code` in the configuration names the files that are mutated all the same.
         """
         target = self.test_targets.get(test)
         if target is None:
             return frozenset()
-        return frozenset(source for source in target.sources if not self.is_named_as_not_test_code(source))
+        own = target.sources | self.test_headers
+        return frozenset(file for file in own if not self.is_named_as_not_test_code(file))
 
     def is_named_as_not_test_code(self, file: Path) -> bool:
         return self.is_project_source(file) and self.config.is_not_test_code(self.relative(file))
