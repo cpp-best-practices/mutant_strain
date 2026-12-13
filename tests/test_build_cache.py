@@ -71,6 +71,30 @@ class BuildFailureCacheTest(unittest.TestCase):
         self.path.write_text(json.dumps({"version": 1, "build_failures": {BROKEN.key: "rejected by -fsyntax-only"}}))
         self.assertEqual(len(BuildFailureCache.load(self.path)), 0)
 
+    def test_the_file_is_json_in_utf8_that_a_person_can_read_with_one_entry_to_a_line(self) -> None:
+        cache = BuildFailureCache.load(self.path)
+        cache.add(BROKEN, "‘x’ was not declared")
+        cache.add_warning_rejection(SAME_ID_ELSEWHERE, "rejected by -Werror=parentheses")
+        self.assertEqual(
+            self.path.read_bytes().decode("utf-8"),
+            "{\n"
+            ' "version": 2,\n'
+            ' "build_failures": {\n'
+            '  "src/a.cpp:3:5:*:/": "‘x’ was not declared"\n'
+            " },\n"
+            ' "compile_time_kills": {},\n'
+            ' "warning_rejections": {\n'
+            '  "src/b.cpp:3:5:*:/": "rejected by -Werror=parentheses"\n'
+            " }\n"
+            "}\n",
+        )
+        self.assertEqual([entry.name for entry in self.path.parent.iterdir()], [self.path.name])
+
+    def test_the_folders_above_the_file_are_made_however_many_are_missing(self) -> None:
+        path = Path(self._tmp.name) / "build" / "debug" / CACHE_DIRECTORY / "commit-fingerprint.json"
+        BuildFailureCache.load(path).add(BROKEN, "build failed")
+        self.assertEqual(BuildFailureCache.load(path).failure(BROKEN), "build failed")
+
     def test_an_in_memory_cache_writes_nothing(self) -> None:
         cache = BuildFailureCache()
         cache.add(BROKEN, "build failed")

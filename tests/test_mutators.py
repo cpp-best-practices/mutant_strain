@@ -1,6 +1,6 @@
 import unittest
 
-from strain.mutators import Mutant, apply_mutant, generate_mutants, suppressions
+from strain.mutators import Mutant, Suppressions, apply_mutant, generate_mutants, suppressions
 
 
 def summary(source: str) -> list[tuple[str, str, str]]:
@@ -94,6 +94,14 @@ def suppressed(source: str, arid: tuple[str, ...] = ARID) -> list[tuple[int, str
 
 
 class SuppressionsTest(unittest.TestCase):
+    def test_an_arid_call_suppresses_from_its_first_offset_up_to_the_one_after_its_last(self) -> None:
+        call = Suppressions(calls=((40, 50),))
+        suppressed = {
+            offset: call.reason(Mutant("src/a.cpp", 3, 7, offset, "aor", "+", "-")) is not None
+            for offset in (39, 40, 49, 50)
+        }
+        self.assertEqual(suppressed, {39: False, 40: True, 49: True, 50: False})
+
     def test_a_mutate_off_comment_suppresses_its_line(self) -> None:
         self.assertEqual(
             suppressed("a + b; // mutate-off\nc + d;\n"), [(1, "+", "line suppressed by a mutate-off comment")]

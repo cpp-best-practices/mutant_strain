@@ -103,6 +103,11 @@ class BuildFailureCache:
             "version": FORMAT_VERSION,
             **{section: dict(sorted(entries.items())) for section, entries in zip(SECTIONS, sections)},
         }
-        partial = self.path.with_suffix(".partial")
-        partial.write_text(json.dumps(document, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        partial = self.path.with_suffix(".partial")  # pragma: no mutate: the name is gone once the file is renamed
+        text = json.dumps(
+            document,
+            indent=1,
+            ensure_ascii=False,  # pragma: no mutate: None, the mutant no test can tell apart, is as false to json
+        )
+        partial.write_bytes((text + "\n").encode())
         os.replace(partial, self.path)

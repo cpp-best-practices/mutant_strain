@@ -209,7 +209,7 @@ def closing_bracket(tokens: Sequence[Token], opening: int) -> int | None:
     """Where the bracket that `tokens[opening]` opens is closed, or None when the source ends first."""
     depth = 0
     for position in range(opening, len(tokens)):
-        depth += nesting_change(tokens[position])
+        depth += nesting_change(tokens[position])  # pragma: no mutate: counting down finds the same bracket
         if depth == 0:
             return position
     return None
