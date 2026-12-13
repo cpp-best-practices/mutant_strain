@@ -147,7 +147,7 @@ class LiveState:
         self.mutant_started_at: float | None = None
         # The runner's estimate of the seconds the queue will take, from the cost of each mutant, and when it came.
         self.estimate: float | None = None
-        self.estimated_at = 0.0
+        self.estimated_at = 0.0  # pragma: no mutate: read only once `set_estimate` has set it with the estimate
         self.results: list[MutantResult] = []
         # For each test, how many mutants it covers and was not given, because an earlier test had killed them.
         self.spared: dict[str, int] = {}
@@ -295,7 +295,10 @@ class LiveState:
         return self._combined
 
     def _remember(self, name: str, compute: Callable[[], T]) -> T:
-        """`compute()`, kept until the next result arrives; the TUI redraws far more often than results come."""
+        """`compute()`, kept until the next result arrives; the TUI redraws far more often than results come.
+
+        `name` only has to differ from the name of every other value that is kept.
+        """
         if name not in self._derived:
             self._derived[name] = compute()
         # The cache holds every name's value as an object; this one is what `compute` returned for `name`.
@@ -307,7 +310,10 @@ class LiveState:
         )
 
     def findings(self) -> list[str]:
-        return self._remember("findings", lambda: action_items(self.combined(), limit=None, spared=self.spared))
+        def compute() -> list[str]:
+            return action_items(self.combined(), limit=None, spared=self.spared)
+
+        return self._remember("findings", compute)  # pragma: no mutate: any name no other value has does the same
 
     def file_scores(self) -> list[FileScore]:
         return self._remember("files", lambda: file_scores(self.combined()))
@@ -330,7 +336,7 @@ class LiveState:
                 groups.setdefault(result.test, []).append(result.state)
             return tallies(groups, self.spared)
 
-        return self._remember("tests", compute)
+        return self._remember("tests", compute)  # pragma: no mutate: any name no other value has does the same
 
     def slowest(self) -> list[tuple[float, CombinedResult]]:
         by_id = {entry.mutant.id: entry for entry in self.combined()}

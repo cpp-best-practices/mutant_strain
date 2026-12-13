@@ -284,8 +284,9 @@ def _arid_range(tokens: Sequence[Token], start: int, last: int, source_length: i
         if closing is None:
             return None
         end = closing
-    if _is_operator(tokens, end + 1, "<<"):
-        return tokens[start].offset, _statement_end(tokens, end + 1, source_length)
+    streamed = end + 1
+    if _is_operator(tokens, streamed, "<<"):
+        return tokens[start].offset, _statement_end(tokens, streamed, source_length)
     return None if end == last else (tokens[start].offset, tokens[end].offset + 1)
 
 
