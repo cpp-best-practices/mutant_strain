@@ -904,5 +904,81 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("clean working tree", stderr)
 
 
+C_PROJECT = {
+    "CMakeLists.txt": """cmake_minimum_required(VERSION 3.14)
+project(c_sample LANGUAGES C)
+enable_testing()
+add_library(sum sum.c)
+add_executable(sum_tests sum_tests.c)
+target_link_libraries(sum_tests PRIVATE sum)
+add_test(NAME sum_tests COMMAND sum_tests)
+""",
+    "sum.h": "int sum(int lhs, int rhs);\n",
+    "sum.c": '#include "sum.h"\n\nint sum(int lhs, int rhs) { return lhs + rhs; }\n',
+    "sum_tests.c": '#include "sum.h"\n\nint main(void) { return sum(2, 3) == 5 ? 0 : 1; }\n',
+}
+# What the quick start gives a C++ project, without the macro that only the C++ standard library reads.
+C_FLAGS = CXX_FLAGS.replace(" -D_GLIBCXX_ASSERTIONS", "")
+
+
+@unittest.skipUnless(all(shutil.which(tool) for tool in ("cmake", "ctest", "cc", "gcov", "git")), "needs a C toolchain")
+class CProjectTest(unittest.TestCase):
+    """A project with no C++ in it: its flags are in CMAKE_C_FLAGS, and nothing in it uses the C++ standard library."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name) / "project"
+        self.root.mkdir()
+        for name, text in C_PROJECT.items():
+            (self.root / name).write_text(text)
+        self.build_dir = Path(self._tmp.name) / "build"
+        run_checked("git", "init", "-q", cwd=self.root)
+        run_checked("git", "add", ".", cwd=self.root)
+        run_checked(
+            "git", "-c", "user.name=strain", "-c", "user.email=strain@example.com", "commit", "-qm", "c", cwd=self.root
+        )
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def run_configured_with(self, *flags: str) -> tuple[int, str, str]:
+        run_checked(
+            "cmake",
+            "-S",
+            self.root,
+            "-B",
+            self.build_dir,
+            "-DCMAKE_BUILD_TYPE=Debug",
+            "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+            *flags,
+            cwd=self.root,
+        )
+        run_checked("cmake", "--build", self.build_dir, cwd=self.root)
+        return run_strain(
+            "--build-dir",
+            str(self.build_dir),
+            "--report-dir",
+            str(Path(self._tmp.name) / "report"),
+            "--engine",
+            "lexer",
+        )
+
+    def test_the_quick_start_flags_given_to_the_c_compiler_are_all_a_c_project_needs(self) -> None:
+        exit_code, stdout, stderr = self.run_configured_with(
+            f"-DCMAKE_C_FLAGS={C_FLAGS}", f"-DCMAKE_EXE_LINKER_FLAGS={LINKER_FLAGS}"
+        )
+
+        self.assertEqual(exit_code, 0, stdout + stderr)
+        self.assertIn("stdlib_assertions", stdout.partition("safety nets that hold for the whole build: ")[2])
+        self.assertRegex(stdout, r"sum\.c +100\.0% +1 mutant  1 detected  0 survived")
+
+    def test_a_c_project_without_coverage_is_told_to_set_the_flags_of_the_c_compiler(self) -> None:
+        exit_code, _, stderr = self.run_configured_with()
+
+        self.assertEqual(exit_code, 2)
+        self.assertIn("add --coverage to CMAKE_C_FLAGS and CMAKE_EXE_LINKER_FLAGS:", stderr)
+        self.assertNotIn("CMAKE_CXX_FLAGS", stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -72,6 +72,9 @@ cmake -S . -B build-strain -G Ninja \
 cmake --build build-strain
 ```
 
+A C project takes the same flags in `CMAKE_C_FLAGS`, without `-D_GLIBCXX_ASSERTIONS`, which only the C++ standard
+library reads. A project with both languages sets both variables.
+
 <!-- TODO(claude): add a CMakePresets.json example and a Clang variant -->
 
 ### 2. Run it

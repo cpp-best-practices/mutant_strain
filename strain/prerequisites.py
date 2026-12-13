@@ -7,11 +7,6 @@ from collections.abc import Sequence
 from . import NAME
 from .build import CompileCommand, CompilerIdentity
 
-NO_COVERAGE = (
-    "no project translation unit is built with coverage instrumentation; add --coverage to CMAKE_CXX_FLAGS and "
-    f"CMAKE_EXE_LINKER_FLAGS: {NAME} only mutates the lines a test executes, and without coverage it sees none, "
-    "so it would mutate nothing and report a pass"
-)
 SOURCE_BASED_COVERAGE = (
     "the build uses Clang source-based coverage (-fprofile-instr-generate/-fcoverage-mapping), which the gcov backend "
     "cannot read; build with --coverage instead so the tests write .gcda files"
@@ -20,12 +15,26 @@ GCOV_MISSING = f"gcov was not found on PATH; {NAME} reads the coverage of every 
 GCOV_VERSION = re.compile(r"LLVM version (\d[\w.]*)|(\d+\.\d+(?:\.\d+)?)\s*$")
 
 
+def flags_variables(commands: Sequence[CompileCommand]) -> list[str]:
+    """The CMake variables that hold the compiler flags of the languages `commands` compile; C++ when there are none."""
+    languages = {"C" if command.is_c() else "CXX" for command in commands} or {"CXX"}
+    return [f"CMAKE_{language}_FLAGS" for language in sorted(languages)]
+
+
+def no_coverage(commands: Sequence[CompileCommand]) -> str:
+    return (
+        "no project translation unit is built with coverage instrumentation; add --coverage to "
+        f"{', '.join(flags_variables(commands))} and CMAKE_EXE_LINKER_FLAGS: {NAME} only mutates the lines a test "
+        "executes, and without coverage it sees none, so it would mutate nothing and report a pass"
+    )
+
+
 def coverage_problem(commands: Sequence[CompileCommand]) -> str | None:
     if any(command.has_gcov_instrumentation() for command in commands):
         return None
     if any(command.has_source_based_coverage() for command in commands):
         return SOURCE_BASED_COVERAGE
-    return NO_COVERAGE
+    return no_coverage(commands)
 
 
 def gcov_version_text() -> str | None:
@@ -73,11 +82,11 @@ def _matching_gcov(compiler: CompilerIdentity) -> str:
     return f"gcov-{major}"
 
 
-def no_coverage_data(test: str) -> str:
+def no_coverage_data(test: str, commands: Sequence[CompileCommand]) -> str:
     return (
         f"test {test} passed but no coverage data was written for any project source; add --coverage to "
-        "CMAKE_EXE_LINKER_FLAGS and CMAKE_SHARED_LINKER_FLAGS as well as CMAKE_CXX_FLAGS: without .gcda files "
-        f"{NAME} sees no executed lines, so it would mutate nothing and report a pass"
+        f"CMAKE_EXE_LINKER_FLAGS and CMAKE_SHARED_LINKER_FLAGS as well as {' and '.join(flags_variables(commands))}: "
+        f"without .gcda files {NAME} sees no executed lines, so it would mutate nothing and report a pass"
     )
 
 

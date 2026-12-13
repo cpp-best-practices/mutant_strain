@@ -216,7 +216,8 @@ def _uses_lto(arguments: Sequence[str]) -> bool:
 CHECKS: dict[SafetyNet, Callable[[CompileCommand], bool]] = {
     SafetyNet.ASAN: lambda command: "address" in _sanitizers(command.arguments),
     SafetyNet.UBSAN: lambda command: "undefined" in _sanitizers(command.arguments),
-    SafetyNet.STDLIB_ASSERTIONS: lambda command: _has_stdlib_assertions(command.arguments),
+    # A C translation unit includes nothing of the C++ standard library, so there is nothing to assert in it.
+    SafetyNet.STDLIB_ASSERTIONS: lambda command: command.is_c() or _has_stdlib_assertions(command.arguments),
     SafetyNet.AUTO_VAR_INIT: lambda command: "-ftrivial-auto-var-init=pattern" in command.arguments,
     SafetyNet.NDEBUG: lambda command: not _defines_ndebug(command.arguments),
     SafetyNet.OPTIMIZATION: lambda command: _optimization_level(command.arguments) in ("0", "g"),

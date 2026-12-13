@@ -51,6 +51,13 @@ class MissingSafetyNetsTest(unittest.TestCase):
             },
         )
 
+    def test_a_c_translation_unit_needs_no_assertions_of_the_cxx_standard_library(self) -> None:
+        flags = ("--coverage", "-fsanitize=address,undefined", "-ftrivial-auto-var-init=pattern", "-c")
+        self.assertEqual(
+            missing_safety_nets([command("a.c", ("gcc", *flags, "a.c")), command("b.cpp", ("g++", *flags, "b.cpp"))]),
+            {SafetyNet.STDLIB_ASSERTIONS: [Path("/s/b.cpp")]},
+        )
+
     def test_libcxx_hardening_counts_as_stdlib_assertions(self) -> None:
         flags = (
             "clang++",
