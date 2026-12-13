@@ -34,7 +34,7 @@ class JournalTest(unittest.TestCase):
         """A journal whose second write, the one that restores the original, is interrupted the first time."""
         writes: list[None] = []
 
-        def interrupt_the_restore_once() -> None:
+        def interrupt_the_restore_once(path: Path) -> None:
             writes.append(None)
             if len(writes) == 2:
                 raise KeyboardInterrupt
@@ -85,14 +85,14 @@ class JournalTest(unittest.TestCase):
         self.assertEqual(self.source.read_bytes(), b"int f() { return 1 + 2; }\n")
         self.assertEqual(list((self.root / "journal").iterdir()), [])
 
-    def test_every_write_is_announced_before_it_happens(self) -> None:
-        contents: list[bytes] = []
-        journal = Journal(self.root / "journal", lambda: contents.append(self.source.read_bytes()))
+    def test_every_write_is_followed_by_a_call_with_the_source_it_wrote(self) -> None:
+        written: list[tuple[Path, bytes]] = []
+        journal = Journal(self.root / "journal", lambda path: written.append((path, path.read_bytes())))
 
         with journal.mutated(self.source, b"mutated"):
             pass
 
-        self.assertEqual(contents, [b"int f() { return 1 + 2; }\n", b"mutated"])
+        self.assertEqual(written, [(self.source, b"mutated"), (self.source, b"int f() { return 1 + 2; }\n")])
 
     def test_recover_with_no_journal_is_a_no_op(self) -> None:
         self.assertEqual(Journal(self.root / "missing").recover(), [])

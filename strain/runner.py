@@ -30,6 +30,7 @@ from .build import (
     programs_run,
     read_cmake_cache,
     read_cxx_compiler,
+    stamp_for,
     target_artifacts,
 )
 from .build_cache import BuildFailureCache, cache_path
@@ -286,8 +287,9 @@ class Runner:
         self.console = create_console(out, err, options.ui)
         self.build_dir = options.build_dir.resolve()
         self.source_dir = cmake_source_dir(self.build_dir)
-        self.build_clock = BuildClock()
-        self.journal = Journal(self.build_dir / "strain-journal", self.build_clock.wait_until_writes_outdate_the_build)
+        journal = self.build_dir / "strain-journal"
+        self.build_clock = BuildClock(journal / "built")
+        self.journal = Journal(journal, self.build_clock.make_newer_than_the_build)
         self.coverage = GcovCoverage(self.build_dir)
         self.config = Config()
         self.database = CompilationDatabase([])
@@ -412,6 +414,7 @@ class Runner:
         self.build_jobs = parallel_jobs(cache, os.environ, os.cpu_count())
         if self.build_jobs is not None:
             self.console.step(f"building with --parallel {self.build_jobs}")
+        self.build_clock.stamp = stamp_for(cache)
 
     def load_build_cache(self) -> None:
         """Loads the mutants earlier runs found to break the build at this commit, with this build configuration."""
