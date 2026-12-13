@@ -56,7 +56,7 @@ class CompileCommand:
 
     def _language_options(self) -> Iterator[str]:
         """The argument of each `-x`, attached (`-xc`) or not (`-x c`), in order."""
-        for previous, argument in zip(("", *self.arguments), self.arguments):
+        for previous, argument in itertools.pairwise(self.arguments):
             if previous == "-x":
                 yield argument
             elif argument.startswith("-x") and len(argument) > 2:
@@ -116,11 +116,16 @@ def _generator(cache: Mapping[str, str]) -> str:
     return cache.get("CMAKE_GENERATOR", "")
 
 
+def uses_ninja(cache: Mapping[str, str]) -> bool:
+    """Whether the build folder with the entries `cache` in its `CMakeCache.txt` is built by Ninja."""
+    return _generator(cache).startswith("Ninja")
+
+
 def generator_warning(cache: Mapping[str, str]) -> str | None:
     """Why the build folder's generator slows every mutant's rebuild, or None for Ninja, which rebuilds fastest."""
-    generator = _generator(cache)
-    if generator.startswith("Ninja"):
+    if uses_ninja(cache):
         return None
+    generator = _generator(cache)
     return (
         f"the build folder uses the {generator or 'unknown'} generator; each mutant rebuilds faster with Ninja "
         "(reconfigure a fresh build folder with -G Ninja)"
@@ -173,8 +178,7 @@ def build(
         build_command(build_dir, target, jobs),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        text=True,
-        errors="replace",
+        errors="replace",  # which also makes the output text
         env=None if environ is None else {**os.environ, **environ},
     ) as process:
         try:

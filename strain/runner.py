@@ -6,6 +6,7 @@ import os
 import shlex
 import tempfile
 import time
+from collections import Counter
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -299,7 +300,7 @@ class Runner:
         self.build_failures = BuildFailureCache()
         self.results: list[MutantResult] = []
         # For each test, how many mutants it covers and was not given, because an earlier test had killed them.
-        self.spared: dict[str, int] = {}
+        self.spared: Counter[str] = Counter()
         self.engine = Engine.LEXER
         self.checked = False
         self.sites: dict[str, list[OperatorSite]] = {}
@@ -825,8 +826,7 @@ class Runner:
 
     def spare(self, tests: Sequence[str]) -> None:
         """Counts a mutant that `tests` cover and were not given, because an earlier test had killed it."""
-        for test in tests:
-            self.spared[test] = self.spared.get(test, 0) + 1
+        self.spared.update(tests)
         self.console.mutant_spared(tests)
 
     def previous_outcome(self, test: str, mutant: Mutant, events: EventLog) -> Outcome | None:
@@ -1199,7 +1199,7 @@ class Runner:
             self.show_test_summary(test, [result for result in results if result.test == test], width)
 
     def show_test_summary(self, test: str, results: Sequence[MutantResult], width: int) -> None:
-        line = summary_line(test, results, width, self.spared.get(test, 0))
+        line = summary_line(test, results, width, self.spared[test])
         self.console.line(f"  {self.console.paint(line, BOLD)}")
 
     def run_strategy(self, tests: Sequence[str], events: EventLog) -> None:

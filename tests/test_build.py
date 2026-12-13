@@ -3,7 +3,9 @@ import subprocess
 import tempfile
 import time
 import unittest
+from collections.abc import Mapping
 from pathlib import Path
+from unittest import mock
 
 from strain.build import (
     BuildClock,
@@ -151,6 +153,10 @@ class LanguageTest(unittest.TestCase):
         self.assertFalse(self.is_c("a.c", "gcc", "-xc", "-xc++"))
         self.assertTrue(self.is_c("a.c", "gcc", "-x", "c++", "-x", "none"))
 
+    def test_a_language_option_that_names_no_language_chooses_none(self) -> None:
+        # A `-x` that ends the command leaves it to the name of the file, as a command without one does.
+        self.assertTrue(CompileCommand(Path("/b"), Path("/s/a.c"), ("gcc", "-c", "a.c", "-x")).is_c())
+
 
 class CoverageFlagsTest(unittest.TestCase):
     def test_gcov_instrumentation(self) -> None:
@@ -170,10 +176,16 @@ class GeneratorTest(unittest.TestCase):
         self.assertIsNone(generator_warning({"CMAKE_GENERATOR": "Ninja Multi-Config"}))
 
     def test_other_generators_are_warned_about_with_the_fix(self) -> None:
-        warning = generator_warning({"CMAKE_GENERATOR": "Unix Makefiles"})
+        self.assertEqual(
+            generator_warning({"CMAKE_GENERATOR": "Unix Makefiles"}),
+            "the build folder uses the Unix Makefiles generator; each mutant rebuilds faster with Ninja "
+            "(reconfigure a fresh build folder with -G Ninja)",
+        )
+
+    def test_a_build_folder_that_names_no_generator_is_warned_about_as_one_of_an_unknown_generator(self) -> None:
+        warning = generator_warning({})
         assert warning is not None
-        self.assertIn("Unix Makefiles", warning)
-        self.assertIn("-G Ninja", warning)
+        self.assertTrue(warning.startswith("the build folder uses the unknown generator; "), warning)
 
     def test_makefile_builds_run_one_job_per_cpu(self) -> None:
         self.assertEqual(parallel_jobs({"CMAKE_GENERATOR": "Unix Makefiles"}, {}, 8), 8)
@@ -352,21 +364,53 @@ class TargetBuildTest(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("cmake"), "needs cmake")
-class BuildEnvironmentTest(unittest.TestCase):
+class BuildStepsTest(unittest.TestCase):
+    """What `build` gives the steps of a build and passes on of what they print."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.source = Path(self._tmp.name) / "source"
+        self.source.mkdir()
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def lines_of_a_build(self, *steps: str, environ: Mapping[str, str] | None = None) -> list[str]:
+        """What a build prints whose steps are these arguments of `cmake -E`."""
+        commands = " ".join(f"COMMAND ${{CMAKE_COMMAND}} -E {step}" for step in steps)
+        (self.source / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.18)\nproject(steps NONE)\n"
+            f"add_custom_target(step ALL {commands} VERBATIM)\n",
+            encoding="utf-8",
+        )
+        build_dir = self.source.parent / "build"
+        subprocess.run(["cmake", "-S", str(self.source), "-B", str(build_dir)], check=True, capture_output=True)
+        lines: list[str] = []
+        self.assertTrue(build(build_dir, None, lines.append, None, environ))
+        return lines
+
     def test_the_steps_of_a_build_get_the_variables_it_is_given_on_top_of_the_environment(self) -> None:
-        with tempfile.TemporaryDirectory() as folder:
-            source, build_dir = Path(folder) / "source", Path(folder) / "build"
-            source.mkdir()
-            (source / "CMakeLists.txt").write_text(
-                "cmake_minimum_required(VERSION 3.16)\nproject(environment NONE)\n"
-                "add_custom_target(say ALL COMMAND ${CMAKE_COMMAND} -E environment)\n",
-                encoding="utf-8",
-            )
-            subprocess.run(["cmake", "-S", str(source), "-B", str(build_dir)], check=True, capture_output=True)
-            lines: list[str] = []
-            self.assertTrue(build(build_dir, None, lines.append, None, {"STRAIN_SAYS": "set for the build"}))
+        lines = self.lines_of_a_build("environment", environ={"STRAIN_SAYS": "set for the build"})
         self.assertIn("STRAIN_SAYS=set for the build", lines)
         self.assertTrue(any(line.startswith("PATH=") for line in lines), lines)
+
+    def test_a_line_a_step_prints_arrives_whole_but_for_the_end_of_the_line(self) -> None:
+        lines = self.lines_of_a_build('echo "ends in two spaces  "', 'echo "ends in an X"')
+        self.assertIn("ends in two spaces  ", lines)
+        self.assertIn("ends in an X", lines)
+
+    def test_what_a_step_prints_that_is_not_utf8_arrives_with_those_bytes_replaced(self) -> None:
+        (self.source / "latin1.txt").write_bytes(b"caf\xe9 au lait\n")
+        self.assertIn("caf\ufffd au lait", self.lines_of_a_build("cat ${CMAKE_CURRENT_SOURCE_DIR}/latin1.txt"))
+
+
+class BuildProcessTest(unittest.TestCase):
+    def test_a_build_runs_the_command_for_its_target_and_its_number_of_jobs(self) -> None:
+        with mock.patch("strain.build.subprocess.Popen") as popen:
+            popen.return_value.__enter__.return_value.stdout = []
+            build(Path("/build"), "sample_tests", jobs=3)
+        [command] = popen.call_args.args
+        self.assertEqual(command, ["cmake", "--build", "/build", "--target", "sample_tests", "--parallel", "3"])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,8 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from strain.build import Target
 from strain.includes import compiled_from, files_by_target, headers_of_test_programs, make_rules, ninja_deps
@@ -78,7 +80,18 @@ class MakeRulesTest(unittest.TestCase):
         )
 
     def test_text_that_holds_no_rule_lists_nothing(self) -> None:
-        self.assertEqual(make_rules("\n# no rule here\n"), {})
+        self.assertEqual(make_rules("\n# no rule here: only a comment\n"), {})
+
+    def test_a_colon_inside_a_name_such_as_that_of_a_drive_does_not_end_the_target(self) -> None:
+        self.assertEqual(
+            make_rules("C:/build/a.o: C:/project/a.cpp C:/project/a.hpp\nC:/project/a.hpp:\n"),
+            {"C:/build/a.o": ["C:/project/a.cpp", "C:/project/a.hpp"], "C:/project/a.hpp": []},
+        )
+
+    def test_the_target_ends_at_the_first_colon_that_a_space_follows(self) -> None:
+        self.assertEqual(
+            make_rules("a.o: /project/a.cpp /project/b: c.hpp\n"), {"a.o": ["/project/a.cpp", "/project/b:", "c.hpp"]}
+        )
 
 
 class CompiledFromTest(unittest.TestCase):
@@ -108,10 +121,15 @@ class CompiledFromTest(unittest.TestCase):
             },
         )
 
-    def test_a_ninja_build_is_asked_for_its_dependency_log(self) -> None:
+    def a_ninja_that_lists(self, deps: str) -> Path:
+        """A program to run as Ninja, which prints `deps` as the dependency log of the folder it is sent to."""
         ninja = Path(self._tmp.name) / "ninja"
-        ninja.write_text(f"#!/bin/sh\ncd \"$2\" && cat <<'END'\n{NINJA_DEPS}END\n")
+        ninja.write_text(f"#!/bin/sh\ncd \"$2\" && cat <<'END'\n{deps}END\n")
         ninja.chmod(0o755)
+        return ninja
+
+    def test_a_ninja_build_is_asked_for_its_dependency_log(self) -> None:
+        ninja = self.a_ninja_that_lists(NINJA_DEPS)
 
         compiled = compiled_from(self.build, {"CMAKE_GENERATOR": "Ninja", "CMAKE_MAKE_PROGRAM": str(ninja)})
 
@@ -130,6 +148,15 @@ class CompiledFromTest(unittest.TestCase):
             (self.build.parent / "relative/to/the/build.hpp"),
             compiled[self.build / "tests" / "CMakeFiles" / "sample_tests.dir" / "sample_tests.cpp.o"],
         )
+
+    def test_a_ninja_build_that_does_not_say_where_its_ninja_is_asks_the_one_on_the_path(self) -> None:
+        ninja = self.a_ninja_that_lists("a.cpp.o: #deps 1, deps mtime 1 (VALID)\n    /project/a.cpp\n\n")
+        path = os.pathsep.join([str(ninja.parent), os.environ["PATH"]])
+
+        with mock.patch.dict(os.environ, {"PATH": path}):
+            compiled = compiled_from(self.build, {"CMAKE_GENERATOR": "Ninja"})
+
+        self.assertEqual(compiled, {self.build / "a.cpp.o": frozenset({Path("/project/a.cpp")})})
 
     def test_a_record_without_a_rule_or_with_a_name_that_is_not_utf8_is_read_all_the_same(self) -> None:
         folder = self.build / "CMakeFiles" / "sample.dir"
