@@ -332,7 +332,9 @@ class BuildMutantTest(unittest.TestCase):
 
     def test_a_mutant_that_builds_has_no_outcome_yet_and_the_time_of_its_build_is_kept_for_its_file(self) -> None:
         self.assertIsNone(self.build(None))
-        self.build_failure.assert_called_once_with(self.planned, [None], "the label")
+        [[planned, targets, label, environ]] = [call.args for call in self.build_failure.call_args_list]
+        self.assertEqual((planned, targets, label), (self.planned, [None], "the label"))
+        self.assertEqual(environ.keys(), {"GCOV_PREFIX", "GCOV_PREFIX_STRIP"})
         [[file, seconds]] = [call.args for call in self.observe_build.call_args_list]
         self.assertEqual(file, "src/a.cpp")
         self.assertTrue(0 <= seconds < 60, seconds)
@@ -394,24 +396,47 @@ class BuildRunsCodeTest(unittest.TestCase):
         )
 
     def test_a_build_that_fails_after_its_programs_wrote_coverage_data_is_a_kill_that_names_them(self) -> None:
-        with tempfile.TemporaryDirectory() as build:
-            programs = {name: Path(build) / f"{name}.dir" for name in ("checks", "more_checks")}
-            for objects in programs.values():
-                objects.mkdir()
-                (objects / "checks.cpp.gcda").write_bytes(b"")
-            self.runner.coverage = mock.Mock()
-            self.runner.coverage.data_files.return_value = [
-                objects / "checks.cpp.gcda" for objects in programs.values()
-            ]
-            self.runner.other_programs = OtherPrograms(
-                {name: Target(name, frozenset(), objects, is_linked=True) for name, objects in programs.items()}
-            )
-            outcome = self.runner.detected_by_the_build("ninja: build stopped: subcommand failed.\n", started=0.0)
+        programs = {name: Path("/build") / f"{name}.dir" for name in ("checks", "more_checks", "never_run")}
+        self.runner.other_programs = OtherPrograms(
+            {name: Target(name, frozenset(), objects, is_linked=True) for name, objects in programs.items()}
+        )
+        written = [programs[name] / "checks.cpp.gcda" for name in ("checks", "more_checks")]
+        outcome = self.runner.detected_by_the_build("ninja: build stopped: subcommand failed.\n", written)
         self.assertEqual(
             outcome, Outcome(MutantState.KILLED, detail="the build failed when it ran checks, more_checks")
         )
         [message] = self.console.warn.call_args.args
         self.assertIn("as one of its steps (checks, more_checks), and", message)
+
+    def test_a_build_that_fails_with_no_coverage_data_written_and_no_sanitizer_report_just_does_not_build(self) -> None:
+        self.assertIsNone(self.runner.detected_by_the_build("ninja: build stopped: subcommand failed.\n", []))
+        self.console.warn.assert_not_called()
+
+    def test_what_the_build_of_a_mutant_runs_writes_its_coverage_data_aside_which_is_how_the_kill_is_known(
+        self,
+    ) -> None:
+        # The data files beside the objects are no evidence: they are there from the baseline, and the runtime of
+        # LLVM's gcov changes one that exists through a mapping of it, which on macOS leaves its time as it was.
+        objects = Path("/build/checks.dir")
+        self.runner.other_programs = OtherPrograms({"checks": Target("checks", frozenset(), objects, is_linked=True)})
+        self.runner.build_failures = mock.Mock()
+        self.runner.observe_build = mock.Mock()  # type: ignore[method-assign]
+
+        def a_build_that_runs_checks(*arguments: object) -> tuple[str, str]:
+            environ = arguments[-1]
+            assert isinstance(environ, dict)
+            aside = Path(environ["GCOV_PREFIX"]) / objects.relative_to(objects.anchor)
+            aside.mkdir(parents=True)
+            (aside / "checks.cpp.gcda").write_bytes(b"")
+            return "build failed", "ninja: build stopped: subcommand failed.\n"
+
+        self.runner.build_failure = mock.Mock(side_effect=a_build_that_runs_checks)  # type: ignore[method-assign]
+        planned = PlannedMutant(mock.sentinel.source, Suppressions(), MUTANT)
+        self.assertEqual(
+            self.runner.build_mutant(planned, [None], "the label"),
+            Outcome(MutantState.KILLED, detail="the build failed when it ran checks"),
+        )
+        self.runner.build_failures.add.assert_not_called()
 
     def test_it_names_no_program_when_none_is_known(self) -> None:
         self.runner.warn_that_the_build_runs_code("")

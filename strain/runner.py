@@ -4,6 +4,7 @@ import enum
 import json
 import os
 import shlex
+import tempfile
 import time
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -42,7 +43,7 @@ from .config import CONFIG_FILE, Config, load_config
 from .console import BOLD, DIM, RED, STATE_STYLES, YELLOW, UiMode, create_console, plural, score_style
 from .diagnostics import is_rejected_by_the_toolchain, rejecting_warnings
 from .includes import compiled_from, files_by_target, headers_of_test_programs
-from .coverage import FileCoverage, GcovCoverage
+from .coverage import FileCoverage, GcovCoverage, data_files_below, written_below
 from .estimate import BuildTimes, Eta, Order, format_eta
 from .journal import Journal
 from .mutators import (
@@ -340,11 +341,11 @@ class Runner:
             )
         self.console.step(f"--jobs {jobs}: up to {jobs} covering tests of each mutant run at a time")
 
-    def build(self, target: str | None = None) -> bool:
+    def build(self, target: str | None = None, environ: Mapping[str, str] | None = None) -> bool:
         self.console.build_started(shlex.join(build_command(Path(short_path(self.build_dir)), target, self.build_jobs)))
         self.build_output = []
         try:
-            return build(self.build_dir, target, self.keep_build_output, self.build_jobs)
+            return build(self.build_dir, target, self.keep_build_output, self.build_jobs, environ)
         finally:
             self.build_clock.build_finished()
 
@@ -662,24 +663,30 @@ class Runner:
         return coverage
 
     def build_failure(
-        self, planned: PlannedMutant, targets: Sequence[str | None], label: str
+        self, planned: PlannedMutant, targets: Sequence[str | None], label: str, environ: Mapping[str, str]
     ) -> tuple[str, str] | None:
-        """Compiles the mutated source; returns why it does not build and the diagnostics, or None when it does."""
+        """Compiles the mutated source; returns why it does not build and the diagnostics, or None when it does.
+
+        The steps of the build get the variables of `environ`.
+        """
         command = self.database.command_for(planned.source.path)
         self.console.status(f"{label}  checking syntax…")
         syntax_errors = None if command is None else command.syntax_errors()
         if syntax_errors is not None:
             return "rejected by -fsyntax-only", syntax_errors
         self.console.status(f"{label}  building…")
-        if not all(self.build(target) for target in targets):
+        if not all(self.build(target, environ) for target in targets):
             return "build failed", "\n".join(self.build_output)
         return None
 
     def build_mutant(self, planned: PlannedMutant, targets: Sequence[str | None], label: str) -> Outcome | None:
         """Compiles the mutated source; returns, and remembers, the outcome of a mutant that does not build."""
         start = time.monotonic()
-        started = time.time()
-        failure = self.build_failure(planned, targets, label)
+        # A program that the build runs writes its coverage data here, which shows that it ran. The data files beside
+        # the objects cannot: they are there since the baseline, and their times do not change on every system.
+        with tempfile.TemporaryDirectory(prefix="strain-build-") as aside:
+            failure = self.build_failure(planned, targets, label, written_below(Path(aside)))
+            written = data_files_below(Path(aside).resolve())
         self.observe_build(planned.mutant.file, time.monotonic() - start)
         if failure is None:
             return None
@@ -693,23 +700,22 @@ class Runner:
             reason = f"rejected by {', '.join(warnings)}"
             self.build_failures.add_warning_rejection(planned.mutant, reason)
             return Outcome(MutantState.REJECTED_BY_WARNING, detail=reason)
-        detected = self.detected_by_the_build(diagnostics, started)
+        detected = self.detected_by_the_build(diagnostics, written)
         if detected is not None:
             return detected
         self.build_failures.add(planned.mutant, detail)
         return Outcome(MutantState.COMPILE_ERROR, detail=detail)
 
-    def detected_by_the_build(self, output: str, started: float) -> Outcome | None:
+    def detected_by_the_build(self, output: str, written: Sequence[Path]) -> Outcome | None:
         """The outcome of a mutant that a step of its build detected, or None when the build just does not build.
 
         Some builds run the project's own code, most often the unit tests once their program is linked. A mutant
         they detect fails the build, with no error from the compiler or the linker. That the project's code ran
-        shows in the coverage data it wrote since the build `started`, or in the report of the sanitizer that
+        shows in the coverage data it has `written` during the build, or in the report of the sanitizer that
         stopped it.
         """
         if is_rejected_by_the_toolchain(output):
             return None
-        written = [data_file for data_file in self.coverage.data_files() if data_file.stat().st_mtime > started]
         by_sanitizer = has_sanitizer_report(output)
         if not written and not by_sanitizer:
             return None

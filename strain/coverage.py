@@ -165,6 +165,19 @@ class GcovCoverage:
         return coverage
 
 
+def written_below(folder: Path) -> dict[str, str]:
+    """The variables that make instrumented code write its coverage data below `folder`, not beside its objects.
+
+    GCC's and LLVM's runtime of gcov both put $GCOV_PREFIX before the whole path of each data file they write.
+    """
+    return {"GCOV_PREFIX": str(folder), "GCOV_PREFIX_STRIP": "0"}
+
+
+def data_files_below(folder: Path) -> list[Path]:
+    """The data files that code run with `written_below(folder)` wrote, by the paths they have beside the objects."""
+    return sorted(Path(folder.anchor, *data_file.relative_to(folder).parts) for data_file in folder.rglob("*.gcda"))
+
+
 def _json_documents(text: str) -> list[Any]:
     decoder = json.JSONDecoder()
     documents: list[Any] = []
