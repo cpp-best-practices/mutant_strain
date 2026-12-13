@@ -8,18 +8,27 @@ from pathlib import Path
 from typing import Any
 
 CONFIG_FILE = "strain.toml"
-KNOWN_KEYS = frozenset({"exclude", "arid", "safety_nets", "ignore"})
+KNOWN_KEYS = frozenset({"exclude", "not_test_code", "arid", "safety_nets", "ignore"})
 
 
 @dataclass(frozen=True, slots=True)
 class Config:
     exclude: tuple[str, ...] = ()
+    # Files to mutate although they are sources of a program that a test runs, such as an application's own.
+    not_test_code: tuple[str, ...] = ()
     arid: tuple[str, ...] = ()
     safety_nets: Mapping[str, str] = field(default_factory=dict)
     ignored_mutants: frozenset[str] = frozenset()
 
     def is_excluded(self, relative_path: str) -> bool:
-        return any(fnmatch.fnmatchcase(relative_path, pattern) for pattern in self.exclude)
+        return _matches_any(relative_path, self.exclude)
+
+    def is_not_test_code(self, relative_path: str) -> bool:
+        return _matches_any(relative_path, self.not_test_code)
+
+
+def _matches_any(relative_path: str, patterns: tuple[str, ...]) -> bool:
+    return any(fnmatch.fnmatchcase(relative_path, pattern) for pattern in patterns)
 
 
 def _config_from_table(table: Mapping[str, Any]) -> Config:
@@ -28,6 +37,7 @@ def _config_from_table(table: Mapping[str, Any]) -> Config:
         raise ValueError(f"{CONFIG_FILE}: unknown key(s): {', '.join(sorted(unknown))}")
     return Config(
         exclude=tuple(table.get("exclude", ())),
+        not_test_code=tuple(table.get("not_test_code", ())),
         arid=tuple(table.get("arid", ())),
         safety_nets=dict(table.get("safety_nets", {})),
         ignored_mutants=frozenset(table.get("ignore", {}).get("mutants", ())),

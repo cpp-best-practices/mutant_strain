@@ -93,6 +93,8 @@ BASELINE_TIMEOUT_SECONDS = 600.0
 MINIMUM_TIMEOUT_SECONDS = 10.0
 TIMEOUT_FACTOR = 3.0
 DEFAULT_ACTION_ITEMS = 10
+# How many file names a message spells out before it gives a count and an example instead.
+LISTED_IN_FULL = 3
 SOURCE_ENCODING = "utf-8"
 SOURCE_ERRORS = "surrogateescape"
 
@@ -142,6 +144,13 @@ class SourceFile:
     relative: str
     text: str
     coverage: FileCoverage
+
+
+def listed(names: Sequence[str]) -> str:
+    """`names` for a message: all of a few, and of many how many there are and the first."""
+    if len(names) <= LISTED_IN_FULL:
+        return ", ".join(names)
+    return f"{len(names)} files, e.g. {names[0]}"
 
 
 def cmake_source_dir(build_dir: Path) -> Path:
@@ -286,6 +295,8 @@ class Runner:
         self.checked = False
         self.sites: dict[str, list[OperatorSite]] = {}
         self.test_targets: dict[str, Target] = {}
+        # The files some test executes that are not mutated because they are code of the tests.
+        self.set_aside: set[str] = set()
         self.other_programs = OtherPrograms()
         self.build_is_mutated = False
         self.warned_that_the_build_runs_code = False
@@ -420,9 +431,30 @@ class Runner:
         return None if target is None else target.name
 
     def test_code(self, test: str) -> frozenset[Path]:
-        """The sources of the program `test` runs: they do the testing, so mutating them tests nothing."""
+        """The sources of the program `test` runs: they do the testing, so mutating them tests nothing.
+
+        A test can also start a program that is itself the code under test, and nothing in the build tells the two
+        apart, so `not_test_code` in the configuration names the sources that are mutated all the same.
+        """
         target = self.test_targets.get(test)
-        return frozenset() if target is None else target.sources
+        if target is None:
+            return frozenset()
+        return frozenset(source for source in target.sources if not self.is_named_as_not_test_code(source))
+
+    def is_named_as_not_test_code(self, file: Path) -> bool:
+        return self.is_project_source(file) and self.config.is_not_test_code(self.relative(file))
+
+    def relative(self, path: Path) -> str:
+        """The name of a project file as the reports and the configuration give it."""
+        return path.relative_to(self.source_dir).as_posix()
+
+    def note_test_code(self, test: str, files: Sequence[str]) -> None:
+        """Says which of the files `test` executes are not mutated because they are its own code."""
+        if not files:
+            return
+        program = self.test_targets[test].name
+        self.set_aside.update(files)
+        self.console.note(f"test code of {program}, not mutated: {listed(sorted(files))}")
 
     def describe_config(self) -> str:
         if not (self.source_dir / CONFIG_FILE).is_file():
@@ -468,17 +500,24 @@ class Runner:
         if present:
             self.console.step(f"safety nets that hold for the whole build: {', '.join(present)}")
 
-    def source_files(self, coverage: dict[Path, FileCoverage], test_code: frozenset[Path]) -> list[SourceFile]:
+    def source_files(self, test: str, coverage: dict[Path, FileCoverage]) -> list[SourceFile]:
+        """The project files that `test` executes and that can be mutated: not excluded, and not its own code."""
+        test_code = self.test_code(test)
         files: list[SourceFile] = []
+        set_aside: list[str] = []
         for path, file_coverage in coverage.items():
             resolved = path.resolve()
-            if not self.is_project_source(resolved) or resolved in test_code or not resolved.is_file():
+            if not self.is_project_source(resolved) or not resolved.is_file():
                 continue
-            relative = resolved.relative_to(self.source_dir).as_posix()
+            relative = self.relative(resolved)
             if self.config.is_excluded(relative):
+                continue
+            if resolved in test_code:
+                set_aside.append(relative)
                 continue
             text = resolved.read_bytes().decode(SOURCE_ENCODING, SOURCE_ERRORS)
             files.append(SourceFile(resolved, relative, text, file_coverage))
+        self.note_test_code(test, set_aside)
         return sorted(files, key=lambda file: file.relative)
 
     def sites_for(self, source: SourceFile) -> list[OperatorSite]:
@@ -771,7 +810,7 @@ class Runner:
     def plan_test(self, test: str, duration: float) -> list[PlannedMutant]:
         coverage = self.coverage_of(test)
         planned = order_planned(
-            self.plan_mutants(self.source_files(coverage, self.test_code(test))), self.options.order, self.build_times
+            self.plan_mutants(self.source_files(test, coverage)), self.options.order, self.build_times
         )
         self.console.plan([entry.mutant for entry in planned])
         self.start_estimate([duration] * len(planned), [entry.mutant.file for entry in planned])
@@ -959,7 +998,7 @@ class Runner:
             if duration is None:
                 continue
             coverage = self.coverage_of(test)
-            baselined.append(BaselinedTest(test, duration, self.source_files(coverage, self.test_code(test))))
+            baselined.append(BaselinedTest(test, duration, self.source_files(test, coverage)))
         return baselined
 
     def cover_mutants(self, tests: Sequence[BaselinedTest]) -> list[CoveredMutant]:
@@ -1112,6 +1151,17 @@ class Runner:
         raise StrainError(
             "no mutant was generated for any test, so nothing was mutation tested; check that the tests pass, that "
             f"the build writes coverage data and that {CONFIG_FILE} does not exclude every source"
+            + self.set_aside_hint()
+        )
+
+    def set_aside_hint(self) -> str:
+        """What a run that mutated nothing set aside as test code: it may be the very code the tests are for."""
+        if not self.set_aside:
+            return ""
+        return (
+            f". Not mutated as test code, because a test runs the program they are built into: "
+            f"{listed(sorted(self.set_aside))}; if that program is what the tests test, name its sources under "
+            f"not_test_code in {CONFIG_FILE}"
         )
 
     def report(self, combined: Sequence[CombinedResult], events: EventLog, ending: str, start: float) -> float | None:

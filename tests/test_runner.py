@@ -9,6 +9,7 @@ from strain.estimate import BuildTimes, Order
 from strain.mutators import Mutant, Suppressions
 from strain.results import MutantState, SurvivorKind
 from strain.build import OtherPrograms, Target
+from strain.config import Config
 from strain.ctest import RunResult, Scheduling
 from strain.runner import (
     CoveredMutant,
@@ -20,6 +21,7 @@ from strain.runner import (
     Strategy,
     StrainError,
     batches,
+    listed,
     needs_git,
     order_mutants,
     short_path,
@@ -34,6 +36,15 @@ class ShortPathTest(unittest.TestCase):
 
     def test_a_path_far_from_the_working_directory_stays_absolute(self) -> None:
         self.assertEqual(short_path(Path(Path.cwd().anchor)), str(Path(Path.cwd().anchor)))
+
+
+class ListedTest(unittest.TestCase):
+    def test_a_few_names_are_all_given(self) -> None:
+        self.assertEqual(listed(["a.cpp"]), "a.cpp")
+        self.assertEqual(listed(["a.cpp", "b.cpp", "c.cpp"]), "a.cpp, b.cpp, c.cpp")
+
+    def test_many_names_are_counted_and_the_first_is_given(self) -> None:
+        self.assertEqual(listed(["a.cpp", "b.cpp", "c.cpp", "d.cpp"]), "4 files, e.g. a.cpp")
 
 
 class ResumeTest(unittest.TestCase):
@@ -194,6 +205,30 @@ class OtherProgramsOfATestTest(unittest.TestCase):
         self.ran("unit", "unit_tests.dir/unit.cpp.gcda")
 
         self.runner.verify_coverage_data.assert_called_once_with("unit", mock.sentinel.coverage)  # type: ignore[attr-defined]
+
+
+class TestCodeTest(unittest.TestCase):
+    """The code of a test is what the program it runs is built from, unless the configuration says otherwise."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.runner.source_dir = Path("/project")
+        self.runner.build_dir = Path("/build")
+        self.runner.config = Config(not_test_code=("app/*",))
+        sources = ("/project/tests/unit.cpp", "/project/app/main.cpp", "/build/generated.cpp", "/elsewhere/glue.cpp")
+        self.runner.test_targets = {"unit": Target("unit", frozenset(Path(source) for source in sources))}
+
+    def test_the_sources_of_its_program_that_the_configuration_does_not_name(self) -> None:
+        self.assertEqual(
+            self.runner.test_code("unit"),
+            # A source that the build generated, or one from outside the project, has no name a pattern could match.
+            frozenset(
+                Path(file) for file in ("/project/tests/unit.cpp", "/build/generated.cpp", "/elsewhere/glue.cpp")
+            ),
+        )
+
+    def test_a_test_that_runs_no_program_of_the_build_has_none(self) -> None:
+        self.assertEqual(self.runner.test_code("script"), frozenset())
 
 
 class NeedsGitTest(unittest.TestCase):

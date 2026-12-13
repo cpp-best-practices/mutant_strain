@@ -6,6 +6,7 @@ from strain.config import Config, load_config
 
 STRAIN_TOML = """\
 exclude = ["tests/**", "third_party/**"]
+not_test_code = ["src/app/**"]
 arid = ["LOG_*", "spdlog::*"]
 
 [safety_nets]
@@ -34,6 +35,7 @@ class LoadConfigTest(unittest.TestCase):
             load_config(self.root),
             Config(
                 exclude=("tests/**", "third_party/**"),
+                not_test_code=("src/app/**",),
                 arid=("LOG_*", "spdlog::*"),
                 safety_nets={"asan": "error", "auto_var_init": "warn"},
                 ignored_mutants=frozenset({"a1b2c3d4"}),
@@ -52,6 +54,17 @@ class ExcludeTest(unittest.TestCase):
         self.assertTrue(config.is_excluded("tests/unit/a.cpp"))
         self.assertTrue(config.is_excluded("third_party/x.hpp"))
         self.assertFalse(config.is_excluded("src/tests.cpp"))
+
+
+class NotTestCodeTest(unittest.TestCase):
+    def test_globs_match_relative_paths(self) -> None:
+        config = Config(not_test_code=("src/app/**", "tools/main.cpp"))
+        self.assertTrue(config.is_not_test_code("src/app/main.cpp"))
+        self.assertTrue(config.is_not_test_code("tools/main.cpp"))
+        self.assertFalse(config.is_not_test_code("tests/app/main.cpp"))
+
+    def test_nothing_is_named_by_default(self) -> None:
+        self.assertFalse(Config().is_not_test_code("src/app/main.cpp"))
 
 
 if __name__ == "__main__":

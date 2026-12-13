@@ -224,6 +224,7 @@ mutant_strain run --safety-nets=warn
 ```toml
 # strain.toml
 exclude = ["tests/**", "third_party/**"]
+not_test_code = ["src/app/**"]
 arid = ["LOG_*", "spdlog::*"]
 
 [safety_nets]
@@ -235,6 +236,8 @@ auto_var_init = "warn"
 [ignore]
 mutants = ["a1b2c3d4"]   # equivalent mutants, by ID
 ```
+
+The sources of a program that a test runs are test code: they are not mutated, and the run says which files it set aside for that reason. That is right for a test program and wrong for an application that the tests start, as in `add_test(NAME help COMMAND app --help)`. `not_test_code` names the files to mutate all the same.
 
 `arid` names functions and macros whose calls are not worth mutating, such as logging. A pattern suppresses the operators between the parentheses of a matching call, and what is streamed into it with `<<` up to the end of the statement; the rest of the line is still mutated.
 
