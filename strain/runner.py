@@ -100,6 +100,7 @@ from .safety_nets import (
     missing_safety_nets,
     resolve_levels,
 )
+from .version import describe
 
 BASELINE_TIMEOUT_SECONDS = 600.0
 MINIMUM_TIMEOUT_SECONDS = 10.0
@@ -329,7 +330,7 @@ class Runner:
 
     def show_banner(self) -> None:
         console = self.console
-        console.line(f"{console.paint(NAME, BOLD)} {console.paint('mutation testing for CMake/CTest', DIM)}")
+        console.line(f"{console.paint(describe(), BOLD)} {console.paint('mutation testing for CMake/CTest', DIM)}")
         console.field("source", str(self.source_dir), 7)
         console.field("build", str(self.build_dir), 7)
         console.field("reports", str(self.options.report_dir), 7)

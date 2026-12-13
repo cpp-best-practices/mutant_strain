@@ -13,6 +13,31 @@ from strain.runner import RunOptions, Strategy
 from strain.safety_nets import Level
 
 
+class ParserTest(unittest.TestCase):
+    def help_of(self, *arguments: str) -> str:
+        """The help of the command `arguments` name, as one line: it is wrapped to the width of the terminal."""
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said), self.assertRaises(SystemExit):
+            build_parser().parse_args([*arguments, "--help"])
+        return " ".join(said.getvalue().split())
+
+    def test_the_help_says_what_the_tool_is_and_what_its_command_does(self) -> None:
+        text = self.help_of()
+        # With the spaces around it: the description is a paragraph of its own, and nothing is added to it.
+        self.assertIn(" Mutation testing for CMake/CTest C++ projects. ", text)
+        self.assertIn("{run} run run mutation testing", text)
+
+    def test_the_command_is_kept_under_its_name(self) -> None:
+        self.assertEqual(build_parser().parse_args(["run"]).command, "run")
+
+    def test_a_command_is_required(self) -> None:
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said), self.assertRaises(SystemExit) as refused:
+            build_parser().parse_args([])
+        self.assertEqual(refused.exception.code, 2)
+        self.assertIn("the following arguments are required: command", said.getvalue())
+
+
 def parse(*argv: str) -> RunOptions:
     return options_from_arguments(build_parser().parse_args(["run", *argv]))
 

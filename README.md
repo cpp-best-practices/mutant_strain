@@ -57,6 +57,9 @@ pip install "mutant-strain[ui] @ git+https://github.com/cpp-best-practices/mutan
 pip install "mutant-strain[tree-sitter,ui] @ git+https://github.com/cpp-best-practices/mutant_strain"
 ```
 
+`mutant_strain --version` prints the version and, for a copy from git, its commit, as in `mutant_strain 0.1.0 (e18941d)`.
+Every run starts its output with the same line, so a log or a bug report names what wrote it.
+
 ## Quick start
 
 ### 1. Configure a build for strain

@@ -14,6 +14,7 @@ from .estimate import Order
 from .mutators import Engine
 from .runner import RunOptions, StrainError, Strategy, run
 from .safety_nets import Level
+from .version import describe
 
 
 def _positive_int(text: str) -> int:
@@ -125,10 +126,27 @@ def _add_run_arguments(parser: argparse.ArgumentParser) -> None:
     _add_report_arguments(parser)
 
 
+class _ShowVersion(argparse.Action):
+    """Prints the version and stops, working it out only when asked: the commit takes a call to git."""
+
+    def __call__(self, parser: argparse.ArgumentParser, *_: object) -> None:
+        print(describe())
+        parser.exit()
+
+
+def _add_version_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--version", action=_ShowVersion, nargs=0, help="show the version, and the commit of a copy from git"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=NAME, description="Mutation testing for CMake/CTest C++ projects.")
+    _add_version_argument(parser)
     commands = parser.add_subparsers(dest="command", required=True)
-    _add_run_arguments(commands.add_parser("run", help="run mutation testing"))
+    run_parser = commands.add_parser("run", help="run mutation testing")
+    _add_version_argument(run_parser)
+    _add_run_arguments(run_parser)
     return parser
 
 
