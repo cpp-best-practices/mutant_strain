@@ -5,8 +5,6 @@ import time
 import unittest
 from unittest import mock
 
-from rich.console import Console as RichConsole
-
 from strain.coverage import LineCoverage
 from strain.live_state import Tally
 from strain.mutators import Mutant
@@ -14,6 +12,8 @@ from strain.results import MutantResult, MutantState, SurvivorKind
 
 HAS_TEXTUAL = importlib.util.find_spec("textual") is not None
 if HAS_TEXTUAL:
+    # Rich is what Textual draws with, so it is installed when Textual is, and only then.
+    from rich.console import Console as RichConsole
     from rich.text import Text
     from textual.widgets import DataTable, Static, TabbedContent
 

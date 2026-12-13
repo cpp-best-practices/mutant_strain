@@ -14,36 +14,30 @@ strain changes your code in small ways (`<` becomes `<=`, `&&` becomes `||`) and
 
 *`mutant_strain run --ui live` on `tests/fixtures/sample_project` after the run, with the second survivor selected.*
 
-> **Status:** design stage, not yet usable.
-> Design doc: <!-- TODO(claude): link the design doc -->
-
-<!--
-Notes for whoever fills this in (human or Claude Code):
-- Every `TODO(claude)` marks a gap to fill once the code exists.
-- Keep the README short and bullet-driven; deep detail belongs in docs/.
-- When a section is filled, remove its TODO marker.
--->
+> **Status:** alpha, version 0.1.0, installed from this repository. It runs real projects from start to finish. The
+> options, `strain.toml` and the reports can still change, and [Limitations](#limitations) lists what it does not do.
 
 ---
 
 ## Why strain
 
 - **One build per mutant:** the tests that cover a mutant run fastest first until one detects it. `--strategy per-test` works through one test at a time, so the first results come without a baseline of the whole suite, for a build per test.
-- **Works with your toolchain:** GCC or Clang, Ninja or Makefiles. No compiler plugin required.
+- **Works with your toolchain:** GCC or Clang, Ninja or Makefiles, C++ or C. No compiler plugin required.
 - **Sanitizers count:** a mutant caught by ASan or UBSan counts as killed, and is reported separately.
 - **Action items, not just a score:** pseudo-tested functions, tests that kill nothing, and a concrete hint for each survivor.
 - **Minimal dependencies:** the core is the Python standard library only.
 
 ## Requirements
 
-- Python 3.11+ <!-- TODO(claude): confirm minimum version -->
+- Python 3.11+
 - CMake 3.15+ and CTest
 - git, with a clean working tree
-- GCC 9+ with `gcov` (v1), or Clang with `llvm-cov` (planned)
+- GCC with the `gcov` of the same major version, or Clang with a `gcov` that runs `llvm-cov gcov` (see [Clang](#clang))
+- Linux, where it is developed and has run real projects. CI also runs the test suite on macOS. Windows is untested.
 - Optional:
-  - `cppcheck`: the best mutation engine
-  - `tree-sitter`: the fallback engine (pip)
-  - `textual`: the live TUI, `--ui live` (pip)
+  - `cppcheck`: the engine `--engine auto` picks first
+  - `tree-sitter`: the engine it picks next (pip, the `tree-sitter` extra)
+  - `textual`: the live TUI, `--ui live` (pip, the `ui` extra)
 
 ## Install
 
@@ -76,9 +70,23 @@ cmake --build build-strain
 ```
 
 A C project takes the same flags in `CMAKE_C_FLAGS`, without `-D_GLIBCXX_ASSERTIONS`, which only the C++ standard
-library reads. A project with both languages sets both variables.
+library reads. A project with both languages sets both variables. A project that builds shared libraries also needs the
+linker flags in `CMAKE_SHARED_LINKER_FLAGS`.
 
-<!-- TODO(claude): add a CMakePresets.json example and a Clang variant -->
+Use a build folder of its own, as above: strain rebuilds it for every mutant. Before it mutates anything it checks the
+folder against these flags, and says which one is missing and why it matters ([safety nets](#safety-nets)).
+
+#### Clang
+
+Clang takes the same flags. strain reads coverage with `gcov`, and `gcov` only reads the data of its own compiler, so
+put a `gcov` first on `PATH` that runs the `llvm-cov gcov` of the Clang that builds the project:
+
+```sh
+mkdir -p ~/strain-bin && printf '#!/bin/sh\nexec llvm-cov-21 gcov "$@"\n' > ~/strain-bin/gcov && chmod +x ~/strain-bin/gcov
+PATH=~/strain-bin:$PATH mutant_strain run --build-dir build-strain
+```
+
+Clang's source-based coverage (`-fprofile-instr-generate`) is not read: build with `--coverage`.
 
 ### 2. Run it
 
@@ -88,27 +96,96 @@ mutant_strain run --build-dir build-strain -R parser    # only tests matching "p
 mutant_strain run --build-dir build-strain --since main # only lines changed since main
 ```
 
-Add `--ui live` (with `strain[ui]` installed) to watch the run in a full-screen TUI, described [below](#live-tui).
+Add `--ui live` (with the `ui` extra installed) to watch the run in a full-screen TUI, described [below](#live-tui).
 
 ### 3. Read the results
 
-<!-- TODO(claude): paste a real console summary once one exists -->
+This is a run on the small project in `tests/fixtures/sample_project`, from its first baseline on, with the paths
+shortened. Every mutant gets a line as soon as its result is known:
+
+```text
+▸ Baseline 1/2: sample_tests
+  ✓ baseline passed in 0.04s; mutants time out after 10s
+  ✓ the tests write coverage data for project sources
+
+▸ Baseline 2/2: other_tests
+  ✓ baseline passed in 0.03s; mutants time out after 10s
+
+▸ Mutants
+  · src/sample.cpp: 8 mutants on 6 lines
+  [1/8] survived               src/sample.cpp:7:13 [ror] `<` → `<=`  sample_tests: 0.04s, not_reached  id 37a280a5  ETA 2s
+  [2/8] survived               src/sample.cpp:7:13 [ror] `<` → `>=`  sample_tests: 0.03s, not_reached  id 31b12689  ETA 2s
+  [3/8] survived               src/sample.cpp:11:44 [lcr] `&&` → `||`  sample_tests: 0.03s, not_reached  id f1fd22af  ETA 2s
+  [4/8] killed_by_sanitizer    src/sample.cpp:13:49 [aor] `*` → `/`  sample_tests: 0.17s  id ad01f1ba  ETA 2s
+  [5/8] ignored                src/sample.cpp:15:38 [aor] `+` → `-`  sample_tests: line suppressed by a mutate-off comment  id 15789913  ETA 1s
+  [6/8] compile_error          src/sample.cpp:17:7 [aor] `*` → `/`  sample_tests: rejected by -fsyntax-only  id 5067a9c3  ETA 1s
+  [7/8] compile_error          src/sample.cpp:17:20 [aor] `*` → `/`  sample_tests: rejected by -fsyntax-only  id 51d7bd2e  ETA 0s
+  [8/8] survived               src/sample.cpp:3:40 [aor] `+` → `-`  other_tests: 0.03s  id 75d7c8b2  ETA 0s
+  [8/8] killed                 src/sample.cpp:3:40 [aor] `+` → `-`  sample_tests: 0.03s  id 75d7c8b2  ETA 0s
+  ✓ sources restored and rebuilt (0.3s)
+  sample_tests   score 40.0%   killed 1  sanitizer 1  timeout 0  survived 3
+  other_tests    score 0.0%   killed 0  sanitizer 0  timeout 0  survived 1
+
+▸ Survivors (3)
+sample_project/src/sample.cpp:7:13: warning: survived [ror] `<` → `<=` (not_reached)
+    7 |   if (value < 0) { return 0; }
+      |             ^
+      |             <=
+sample_project/src/sample.cpp:7:13: warning: survived [ror] `<` → `>=` (not_reached)
+    7 |   if (value < 0) { return 0; }
+      |             ^
+      |             >=
+sample_project/src/sample.cpp:11:44: warning: survived [lcr] `&&` → `||` (not_reached)
+   11 | bool both(bool lhs, bool rhs) { return lhs && rhs; }
+      |                                            ^~
+      |                                            ||
+
+▸ Patterns
+  · hotspot: clamp_to_zero() in sample.cpp has 2 survivors: 2 not_reached
+
+▸ Action items
+  1. clamp_to_zero() is pseudo-tested: nothing checks its result
+  2. both() is pseudo-tested: nothing checks its result
+  3. test other_tests kills nothing: its assertions never fail on a mutant
+  4. src/sample.cpp:7 `<` → `<=` survived (not_reached): add a test input that takes the other branch
+  5. src/sample.cpp:7 `<` → `>=` survived (not_reached): add a test input that takes the other branch
+  6. src/sample.cpp:11 `&&` → `||` survived (not_reached): add a test input that takes the other branch
+
+▸ Files
+  src/sample.cpp   40.0%   8 mutants  2 detected  3 survived
+
+▸ Summary
+  mutants   8   killed 1  killed_by_sanitizer 1  survived 3  compile_error 2  ignored 1
+  mutation score 40.0%
+  html      strain-report/index.html
+  markdown  strain-report/summary.md
+  report    strain-report/report.json
+  events    strain-report/events.jsonl
+
+finished after 2.4s
+```
+
+A mutant has a line for each test that ran on it: the tests that execute its line run fastest first, until one
+detects it. It counts once in the summary, however many tests were given it: the `+` → `-` on line 3 survives
+`other_tests`, and is killed all the same, because `sample_tests` kills it. The score of a test is the score of the
+mutants on the lines that test executes.
+
+**Action items** come first when you read a run: a function that is *pseudo-tested* is executed by the tests, and none
+of its mutants is detected, so nothing checks what it returns.
 
 With many survivors, start with the **patterns**. They group survivors that make the same kind of change in the same
 file, such as every `&&` → `||` or every comparison moved by one at its limit, and each group names the test that would
 kill all of them. Each survivor is in one group at most. **Hotspots** are the functions with the most survivors.
+These are the patterns of a run on zlib's `uncompr.c`:
 
 ```text
-parser_tests   score 87.8%   killed 31  sanitizer 4  timeout 1  survived 5
-
-Patterns
-  · 3 survivors turn `&&` into `||` in lexer.cpp: add inputs that must be rejected, since the tests check only what is accepted
-  · hotspot: parse_header() in parser.cpp has 3 survivors: 1 not_reached, 2 not_detected
-
-Action items
-  1. parse_header() is pseudo-tested: nothing checks its result
-  2. lexer.cpp:88  `==` → `!=` survived (not_reached): add a test where tok != END
-  3. parser.cpp:97 `+` → `-` survived (not_detected): assert the computed offset
+▸ Patterns
+  · 7 survivors change an arithmetic operator in uncompr.c: assert the computed values, not just that there are results
+  · 4 survivors move a comparison's limit by one in uncompr.c: add a test exactly at the limit
+  · 4 survivors invert a comparison in uncompr.c: add a test on each side of the comparison
+  · 3 survivors turn `||` into `&&` in uncompr.c: add an input that satisfies only one of the alternatives
+  · 2 survivors swap `==` and `!=` in uncompr.c: add a test where the values are equal and one where they differ
+  · hotspot: uncompress2_z() in uncompr.c has 21 survivors: 14 not_reached
 ```
 
 ## Live TUI
@@ -166,9 +243,31 @@ earlier test already killed. The score of the run is the same under either strat
 
 Interrupted runs continue with `--resume`.
 
+### What is mutated
+
+Only the lines a selected test executes, in the files of the project: under the source folder, outside the build folder,
+not matched by `exclude`, and not [test code](#configuration).
+
+| Class | Operators | Each is replaced by |
+| --- | --- | --- |
+| `ror` | `<` `<=` `>` `>=` | the comparison moved by one at its limit, and its opposite: `<` gives `<=` and `>=` |
+| `ror` | `==` `!=` | the other |
+| `lcr` | `&&` `\|\|` | the other |
+| `aor` | `+` `-` `*` `/` `%` | `+` ↔ `-`, `*` ↔ `/`, `%` → `*` |
+| `asr` | `+=` `-=` `*=` `/=` | `+=` ↔ `-=`, `*=` ↔ `/=` |
+
+Three engines find the operators. `--engine auto` takes the first that is installed, `cppcheck`, `tree-sitter` or
+`lexer`, and for a file that engine cannot parse, the next one. None of them resolves types, so some mutants are not
+valid code: those are `compile_error`, and outside the score.
+
+`constexpr` and `consteval` functions that only the compiler evaluates run no line, so no test "executes" them. strain
+finds them in the files the test programs are compiled from, lists their lines as not mutated, and mutates them with
+`--compile-time`: a mutant that makes a `static_assert` fail is `killed_at_compile_time`.
+
 ### Build cache
 
-A mutant that doesn't compile is a `compile_error` for every test, so strain builds it only once:
+A mutant that doesn't compile is a `compile_error` for every test, so strain builds it only once. The same goes for one
+that a `static_assert` kills or a warning rejects:
 
 - Later tests in the same run, and later runs, report it straight away, with no mutation and no rebuild.
 - The cache lives in `<build-dir>/strain-cache/`, one file per commit and compilation database. A new commit or a reconfigured build starts with an empty cache.
@@ -180,61 +279,76 @@ A mutant that doesn't compile is a `compile_error` for every test, so strain bui
 | --- | --- | --- |
 | `killed` | A test failed | Yes |
 | `killed_by_sanitizer` | ASan or UBSan caught it, the assertions didn't | Yes, flagged |
+| `killed_at_compile_time` | A `static_assert` or another constant evaluation failed when the mutant was built | Yes |
 | `timeout` | Ran too long | Yes |
 | `survived` | All tests passed | Yes |
-| `skipped_unevaluated` | Operand never evaluated by this test | No |
+| `skipped_unevaluated` | Operand never evaluated by this test. Reserved: no run reports it yet | No |
 | `compile_error` | Didn't compile | No |
-| `rejected_by_warning` | Valid C++ that a warning the build treats as an error rejects, such as `-Werror=parentheses` | No |
-| `ignored` | Suppressed by config or `// mutate-off` | No |
+| `rejected_by_warning` | Valid code that a warning the build treats as an error rejects, such as `-Werror=parentheses` | No |
+| `ignored` | Suppressed by `strain.toml` or `// mutate-off` | No |
 
 Survivors are labeled `not_reached` (needs a new test input) or `not_detected` (needs a stronger assertion) when branch coverage is available.
 
-Mutation score = (killed + killed_by_sanitizer + timeout) ÷ (those + survived)
+Mutation score = detected ÷ (detected + survived), where detected is every state above `survived` in the table.
 
 ## Safety nets
 
-strain checks every translation unit for:
+A mutant can break the code in a way no assertion looks at: read past a buffer, overflow, leave a variable
+uninitialized. The safety nets are the build settings that turn such a mutant into a failing test, or that keep the
+coverage honest. strain checks the build folder for each before it mutates anything:
 
-- ASan
-- UBSan
-- standard library assertions
-- pattern auto-init
+| Net | Holds when | Default |
+| --- | --- | --- |
+| `asan` | Every translation unit is built with `-fsanitize=address` | `error` |
+| `ubsan` | Every translation unit is built with `-fsanitize=undefined` | `error` |
+| `stdlib_assertions` | Every C++ translation unit has `-D_GLIBCXX_ASSERTIONS` (libstdc++) or `-D_LIBCPP_HARDENING_MODE=...` (libc++) | `error` |
+| `auto_var_init` | Every translation unit has `-ftrivial-auto-var-init=pattern` | `error` |
+| `ndebug` | No translation unit defines `NDEBUG`, which compiles out every `assert()` | `error` |
+| `optimization` | The build is `-O0` or `-Og`: above that, gcov attributes lines inaccurately | `warn` |
+| `partial_coverage` | Every translation unit of the project is built with `--coverage` | `warn` |
+| `unity_build` | `CMAKE_UNITY_BUILD` is off: a unity build recompiles a whole batch of files for each mutant | `warn` |
+| `lto` | Link-time optimization is off: it reruns the optimizer at every mutant's link | `warn` |
 
-Each check is `error`, `warn` or `ignore`; the default is `error`.
+A net that does not hold stops the run at level `error`, is reported at `warn`, and is passed over at `ignore`. Set the
+level of one net in [`strain.toml`](#configuration), or of all of them at once on the command line:
 
 ```sh
 mutant_strain run --safety-nets=warn
 ```
 
-<!-- TODO(claude): document per-check overrides in the config file -->
-
 ## CLI reference
 
-<!-- TODO(claude): generate from the real argument parser -->
+`mutant_strain --version` prints the version. `mutant_strain run` takes:
 
+<!-- options: written by tools/readme_options.py -->
 | Option | Default | Description |
 | --- | --- | --- |
-| `--build-dir` | `.` | CMake build folder |
-| `-R` / `-E` | | Include / exclude tests by regex, as in ctest |
-| `--since <ref>` | | Mutate only lines changed since a git ref |
-| `--strategy` | `per-mutant` | `per-mutant`: build each mutant once and run its covering tests, fastest first, until one detects it. `per-test`: build each mutant again for each test, which shows every test that detects it and costs a build per test |
-| `-j` / `--jobs` | `1` | Run up to N of the tests covering a mutant at once; not with `--strategy per-test` |
-| `--skip-killed` | off | With `--strategy per-test`, skip mutants an earlier test already killed. Under either strategy a test that was not given every mutant has no score of its own, and its line counts the skipped ones |
-| `--compile-time` | off | Also mutate `constexpr` and `consteval` code that no test executes, in every file a test program is compiled from, including a header that only `static_assert`s exercise; a failed `static_assert` kills the mutant. Without it, the run lists those lines as not mutated |
-| `--no-build-cache` | off | Don't reuse or save the [build cache](#build-cache) |
-| `--engine` | `auto` | `cppcheck`, `tree-sitter`, `lexer` |
-| `--coverage` | `auto` | `gcov`, `llvm-cov`, `lcov`, `gcovr` |
-| `--ui` | `auto` | `live`, `log`, `json` |
-| `--safety-nets` | `error` | `error`, `warn`, `ignore` |
-| `--threshold` | | Exit non-zero below this score |
-| `--strict` | off | Abort if any test is excluded |
-| `--max-per-line` | | Cap mutants per source line |
-| `--resume` | | Continue an interrupted run |
-| `--all` | off | Show every survivor, not just the top actions |
+| `--version` |  | Show the version, and the commit of a copy from git |
+| `--build-dir BUILD_DIR` | `.` | CMake build folder |
+| `-R REGEX` |  | Include tests by regex, as in ctest |
+| `-E REGEX` |  | Exclude tests by regex, as in ctest |
+| `--since REF` |  | Mutate only lines changed since a git ref |
+| `--strategy {per-test,per-mutant}` | `per-mutant` | Per-mutant (build each mutant once and run the tests that cover it until one detects it) or per-test (build each mutant again for each test, which shows every test that detects it) |
+| `-j N`, `--jobs N` | `1` | Run up to N of the tests covering a mutant at once; not with --strategy per-test |
+| `--skip-killed` |  | With --strategy per-test, skip mutants an earlier test already killed; a test that was not given every mutant then has no score of its own |
+| `--order {cost,source}` | `cost` | Cost (the mutants with the cheapest tests and builds first) or source (by file and offset) |
+| `--compile-time` |  | Also mutate constexpr and consteval code no test executes, in every file a test program is compiled from; a failed static_assert kills the mutant |
+| `--no-build-cache` |  | Forget mutants earlier runs at this commit found to break the build, and do not remember new ones |
+| `--engine {auto,cppcheck,tree-sitter,lexer}` | `auto` | Mutation engine: auto (the best installed), cppcheck, tree-sitter or lexer |
+| `--coverage {auto,gcov}` | `auto` | Coverage backend: gcov, which is also what auto picks; a Clang build needs a gcov that runs llvm-cov gcov |
+| `--ui {auto,live,log,json}` | `auto` | Console output: auto (live progress and color on a terminal), live (full-screen TUI; needs mutant_strain[ui]), log (plain lines) or json (events) |
+| `--safety-nets {error,warn,ignore}` |  | One level for every safety net, in place of its default and of what strain.toml says |
+| `--threshold PERCENT` |  | Exit non-zero below this score |
+| `--strict` |  | Abort if any test is excluded |
+| `--max-per-line N` |  | Cap mutants per source line |
+| `--resume` |  | Continue an interrupted run |
+| `--all` |  | Show every survivor, not just the top actions |
+| `--report-dir REPORT_DIR` | `strain-report` | Where reports are written |
+<!-- options: end -->
 
 ## Configuration
 
-<!-- TODO(claude): finalize file name, schema and precedence vs CLI -->
+`strain.toml`, in the root of the source tree. Every key is optional, and a key strain does not know is an error.
 
 ```toml
 # strain.toml
@@ -243,24 +357,28 @@ not_test_code = ["src/app/**"]
 arid = ["LOG_*", "spdlog::*"]
 
 [safety_nets]
-asan = "error"
-ubsan = "error"
-stdlib_assertions = "error"
+stdlib_assertions = "ignore"
 auto_var_init = "warn"
 
 [ignore]
 mutants = ["a1b2c3d4"]   # equivalent mutants, by ID
 ```
 
+`exclude` names the files that are never mutated, as paths from the root of the source tree with `*` wildcards.
+
 The sources of a program that a test runs are test code: they are not mutated, and the run says which files it set aside for that reason. So is a header that sits beside the sources of a test program, in a folder that holds no other target's sources, when nothing but test programs includes it. That is right for a test program and wrong for an application that the tests start, as in `add_test(NAME help COMMAND app --help)`. `not_test_code` names the files to mutate all the same.
 
 `arid` names functions and macros whose calls are not worth mutating, such as logging. A pattern suppresses the operators between the parentheses of a matching call, and what is streamed into it with `<<` up to the end of the statement; the rest of the line is still mutated.
+
+`[safety_nets]` sets the level of single [safety nets](#safety-nets); `--safety-nets` on the command line overrides the whole table.
+
+`[ignore]` lists mutants by the ID that the console and the reports give each one.
 
 To suppress every mutant on a line, add `// mutate-off` to it.
 
 ## Reports
 
-Written to `strain-report/` <!-- TODO(claude): confirm path -->:
+Written to `strain-report/` in the current folder, or to the folder `--report-dir` names:
 
 - `index.html`: a browsable report, with each source annotated
 - `summary.md`: the score, the files and the survivors, for a CI job summary or a pull request comment
@@ -339,32 +457,57 @@ mutant was generated.
 | Part | Options |
 | --- | --- |
 | Mutation engine | `cppcheck`, `tree-sitter`, `lexer` |
-| Coverage | `gcov`, `llvm-cov`, `lcov`, `gcovr` |
+| Coverage | `gcov`: GCC's own, or `llvm-cov gcov` for Clang |
 | Strategy | `per-test`, `per-mutant` |
 | UI | `live`, `log`, `json` |
 
-<!-- TODO(claude): link docs/backends.md with the interfaces once written -->
-
 ## Limitations
 
-- Tests must be deterministic
-- One build per mutant, so large header changes are slow
-- MSVC is not supported
-- Mutants are built and tested one at a time; `-j` only runs the tests of one mutant side by side
+- Tests must be deterministic.
+- Every mutant costs a build. A mutant in a header rebuilds every file that includes it, so the mutants of widely
+  included headers are slow.
+- Builds run one at a time. `-j` only runs the tests of one mutant in parallel.
+- Only the operators in [What is mutated](#what-is-mutated) are mutated: no bitwise or shift operators, no constants,
+  no statements.
+- The engines do not resolve types, so part of the mutants does not compile; they cost a compile each and are reported
+  as `compile_error`.
+- Code vendored into the source tree is mutated like the project's own unless `exclude` names it.
+- Coverage is read with gcov only: Clang's source-based coverage is not read, and MSVC is not supported.
 
 ## Roadmap
 
-- [ ] v1: GCC + gcov, cppcheck/lexer engines, per-test strategy, log/json/live UI
-- [ ] Clang + llvm-cov, tree-sitter engine
+- [x] GCC + gcov, cppcheck/lexer engines, per-test strategy, log/json/live UI
+- [x] Clang through `llvm-cov gcov`, tree-sitter engine
+- [x] per-mutant strategy, with the tests of a mutant run in parallel
+- [x] Mutation of code that only the compiler evaluates
 - [ ] Condition/region coverage to skip unevaluated operands
-- [ ] per-mutant strategy and parallel workers
 - [ ] Equivalent-mutant detection by comparing object files
 - [ ] Mutant schemata (no rebuild per mutant)
 
 ## Contributing
 
-<!-- TODO(claude): dev setup, running strain's own tests, code layout -->
+```sh
+python -m venv .venv && . .venv/bin/activate
+pip install -e '.[ui]' pytest setuptools
+pytest
+```
+
+`pytest` is not a dependency of the package, and the tests that build the package need `setuptools`. The `ui` extra is
+for the tests of the live TUI, which are skipped without it, as those of the optional engines are without `cppcheck`
+or the `tree-sitter` extra. The end-to-end tests configure and mutate a small CMake project, so they need `cmake`,
+`ctest`, `g++`, `gcov` and `git`, and are skipped where one is missing.
+
+CI runs more than the tests: formatting and lint (`ruff`), types (`mypy --strict`), a coverage threshold, function size
+limits (`lizard`), copy-paste detection, a fuzz target, and mutation testing of the functions a pull request changes.
+`.github/workflows/ci.yml` has each command, and `requirements-ci.txt` pins the tools.
+
+The code is in `strain/`: `cli.py` reads the options, `runner.py` drives a run, `mutators.py` and the two `*_engine.py`
+files find the mutants, `build.py`, `ctest.py` and `coverage.py` run the tools, and `report.py`, `console.py` and
+`tui.py` show the results. `CLAUDE.md` says how to check a change to the live TUI by looking at it.
+
+When an option changes, `python tools/readme_options.py --write` rewrites the table in this file, and a test fails
+until it has.
 
 ## License
 
-<!-- TODO(claude): choose a license -->
+[The Unlicense](LICENSE.txt): public domain, with no conditions.

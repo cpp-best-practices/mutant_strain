@@ -9,12 +9,19 @@ from pathlib import Path
 from types import FrameType
 
 from . import NAME
+from .config import CONFIG_FILE
 from .console import BOLD, RED, YELLOW, UiMode, paint, wants_color
 from .estimate import Order
 from .mutators import Engine
 from .runner import RunOptions, StrainError, Strategy, run
 from .safety_nets import Level
 from .version import describe
+
+
+SKIP_KILLED_HELP = (
+    "with --strategy per-test, skip mutants an earlier test already killed; a test that was not given every mutant "
+    "then has no score of its own"
+)
 
 
 def _positive_int(text: str) -> int:
@@ -53,11 +60,7 @@ def _add_scheduling_arguments(parser: argparse.ArgumentParser) -> None:
         metavar="N",
         help="run up to N of the tests covering a mutant at once; not with --strategy per-test",
     )
-    parser.add_argument(
-        "--skip-killed",
-        action="store_true",
-        help="with --strategy per-test, skip mutants an earlier test already killed",
-    )
+    parser.add_argument("--skip-killed", action="store_true", help=SKIP_KILLED_HELP)
     parser.add_argument(
         "--order",
         type=Order,
@@ -71,7 +74,10 @@ def _add_mutant_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--compile-time",
         action="store_true",
-        help="also mutate constexpr and consteval code no test executes; a failed static_assert kills the mutant",
+        help=(
+            "also mutate constexpr and consteval code no test executes, in every file a test program is compiled "
+            "from; a failed static_assert kills the mutant"
+        ),
     )
     parser.add_argument(
         "--no-build-cache",
@@ -89,7 +95,12 @@ def _add_backend_arguments(parser: argparse.ArgumentParser) -> None:
         default=Engine.AUTO,
         help="mutation engine: auto (the best installed), cppcheck, tree-sitter or lexer",
     )
-    parser.add_argument("--coverage", choices=["auto", "gcov"], default="auto", help="coverage backend")
+    parser.add_argument(
+        "--coverage",
+        choices=["auto", "gcov"],
+        default="auto",
+        help="coverage backend: gcov, which is also what auto picks; a Clang build needs a gcov that runs llvm-cov gcov",
+    )
     parser.add_argument(
         "--ui",
         type=UiMode,
@@ -103,7 +114,12 @@ def _add_backend_arguments(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_policy_arguments(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--safety-nets", type=Level, choices=list(Level), help="level for every safety net check")
+    parser.add_argument(
+        "--safety-nets",
+        type=Level,
+        choices=list(Level),
+        help=f"one level for every safety net, in place of its default and of what {CONFIG_FILE} says",
+    )
     parser.add_argument("--threshold", type=float, metavar="PERCENT", help="exit non-zero below this score")
     parser.add_argument("--strict", action="store_true", help="abort if any test is excluded")
     parser.add_argument("--max-per-line", type=_positive_int, metavar="N", help="cap mutants per source line")
