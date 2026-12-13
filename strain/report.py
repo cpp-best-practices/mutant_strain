@@ -168,7 +168,7 @@ def action_items(combined: Sequence[CombinedResult], limit: int | None, spared: 
             if entry.state is MutantState.SURVIVED
         ),
     ]
-    return items if limit is None else items[:limit]
+    return items[:limit]
 
 
 def _markdown_cell(text: str) -> str:

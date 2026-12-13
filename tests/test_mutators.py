@@ -107,6 +107,11 @@ class SuppressionsTest(unittest.TestCase):
             suppressed("a + b; // mutate-off\nc + d;\n"), [(1, "+", "line suppressed by a mutate-off comment")]
         )
 
+    def test_only_a_comment_that_says_mutate_off_suppresses_its_line(self) -> None:
+        for source in ("a + b; // an ordinary comment\n", 'say("mutate-off") + b;\n'):
+            with self.subTest(source=source):
+                self.assertEqual(suppressed(source), [])
+
     def test_an_arid_call_suppresses_what_is_between_its_parentheses_and_nothing_else_on_its_lines(self) -> None:
         call = "inside a call that an arid pattern matches"
         self.assertEqual(suppressed(CALLS), [(2, ">", call), (2, "&&", call), (3, "<", call), (4, "+", call)])
@@ -141,6 +146,11 @@ class SuppressionsTest(unittest.TestCase):
         for source, operators in cases.items():
             with self.subTest(source=source):
                 self.assertEqual([operator for _, operator, _ in suppressed(source)], operators)
+
+    def test_an_arid_call_is_found_right_after_another_name_and_before_a_name_the_source_ends_in(self) -> None:
+        for source in ("return LOG_INFO(a + b);\n", "LOG_INFO(a + b); std::"):
+            with self.subTest(source=source):
+                self.assertEqual([operator for _, operator, _ in suppressed(source)], ["+"])
 
     def test_an_arid_name_that_is_not_called_suppresses_nothing(self) -> None:
         sources = (

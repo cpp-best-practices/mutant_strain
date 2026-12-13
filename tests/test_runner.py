@@ -1,17 +1,21 @@
+import io
 import os
 import tempfile
 import threading
 import unittest
+from collections import Counter
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
 from strain.estimate import BuildTimes, Order
-from strain.mutators import Mutant, Suppressions
-from strain.results import MutantResult, MutantState, SurvivorKind
-from strain.build import OtherPrograms, Target
-from strain.config import Config
+from strain.mutators import Engine, Mutant, Suppressions
+from strain.results import CombinedResult, MutantResult, MutantState, SurvivorKind
+from strain.build import CompilationDatabase, CompileCommand, OtherPrograms, Target
+from strain.config import CONFIG_FILE, Config
+from strain.console import BOLD
+from strain.coverage import FileCoverage
 from strain.ctest import RunResult, Scheduling
 from strain.runner import (
     CoveredMutant,
@@ -157,7 +161,7 @@ class EvaluateCoveredTest(unittest.TestCase):
     def setUp(self) -> None:
         self.runner = object.__new__(Runner)
         self.console = self.runner.console = mock.Mock()
-        self.runner.spared = {}
+        self.runner.spared = Counter()
         self.record = self.runner.record = mock.Mock()  # type: ignore[method-assign]
         self.runner.finish_estimate = mock.Mock()  # type: ignore[method-assign]
         self.show_mutant = self.runner.show_mutant = mock.Mock()  # type: ignore[method-assign]
@@ -205,7 +209,7 @@ class RunTestTest(unittest.TestCase):
     def setUp(self) -> None:
         self.runner = object.__new__(Runner)
         self.console = self.runner.console = mock.Mock()
-        self.runner.spared = {}
+        self.runner.spared = Counter()
         self.runner.run_baseline = lambda test, events: 0.5  # type: ignore[method-assign]
         self.runner.record = mock.Mock()  # type: ignore[method-assign]
         self.runner.rebuild_if_mutated = mock.Mock()  # type: ignore[method-assign]
@@ -338,6 +342,12 @@ class BuildMutantTest(unittest.TestCase):
         [[file, seconds]] = [call.args for call in self.observe_build.call_args_list]
         self.assertEqual(file, "src/a.cpp")
         self.assertTrue(0 <= seconds < 60, seconds)
+
+    def test_the_folder_its_build_writes_coverage_data_to_says_whose_it_is_and_is_gone_after_the_build(self) -> None:
+        self.build(None)
+        aside = Path(self.build_failure.call_args.args[-1]["GCOV_PREFIX"])
+        self.assertTrue(aside.name.startswith("strain-build-"), aside)
+        self.assertFalse(aside.exists())
 
     def test_a_failed_static_assert_is_a_kill_at_compile_time_with_the_error_as_its_detail(self) -> None:
         outcome = self.build(("does not compile", "a.cpp:12:25: error: static assertion failed\n"))
@@ -593,6 +603,19 @@ class FilesOnlyTheCompilerEvaluatesTest(unittest.TestCase):
         # from the build folder or from outside the project, or one of a program the test does not run.
         self.assertEqual(self.found(), ["include/twice.hpp", "library/used_by_the_library.hpp"])
 
+    def test_a_file_that_the_test_executes_is_a_source_once_and_not_again_as_one_only_the_compiler_evaluates(
+        self,
+    ) -> None:
+        self.runner.test_headers = frozenset()
+        executed = {self.files["project/include/covered.hpp"]: FileCoverage()}
+
+        sources = self.runner.source_files("unit", executed)
+
+        self.assertEqual(
+            [source.relative for source in sources],
+            ["include/covered.hpp", "include/twice.hpp", "library/used_by_the_library.hpp"],
+        )
+
     def test_such_a_file_has_its_text_and_no_coverage(self) -> None:
         (source,) = self.runner.files_only_the_compiler_evaluates(
             "unit", set(self.files.values()) - {self.files["project/include/twice.hpp"]}
@@ -619,6 +642,290 @@ class FilesOnlyTheCompilerEvaluatesTest(unittest.TestCase):
         self.runner.compiled_files = {}
 
         self.assertEqual(self.found(), [])
+
+
+class NewRunnerTest(unittest.TestCase):
+    """What a runner is made with, before it has checked or built anything."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.build_dir = Path(self._tmp.name).resolve() / "build"
+        self.build_dir.mkdir()
+        (self.build_dir / "CMakeCache.txt").write_text("CMAKE_HOME_DIRECTORY:INTERNAL=/project\n")
+        self.runner = Runner(RunOptions(build_dir=self.build_dir), io.StringIO(), io.StringIO())
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_it_has_found_nothing_out_yet(self) -> None:
+        starts_as: dict[str, object] = {
+            "since": None,
+            "killed": set(),
+            "results": [],
+            "spared": {},
+            "engine": Engine.LEXER,
+            "checked": False,
+            "sites": {},
+            "test_targets": {},
+            "test_headers": frozenset(),
+            "compiled_files": {},
+            "compile_time_files": {},
+            "set_aside": set(),
+            "build_is_mutated": False,
+            "warned_that_the_build_runs_code": False,
+            "coverage_verified": False,
+            "build_jobs": None,
+            "eta": None,
+            "mutant_started_at": 0.0,
+            "mutant_build_seconds": 0.0,
+            "build_output": [],
+            "compile_time_candidates": {},
+            "runtime_lines": {},
+        }
+        self.assertEqual({name: vars(self.runner)[name] for name in starts_as}, starts_as)
+
+    def test_its_journal_is_in_the_build_folder_and_orders_each_write_after_the_last_build(self) -> None:
+        journal = self.runner.journal
+        self.assertEqual(journal.directory, self.build_dir / "strain-journal")
+        self.assertEqual(journal.before_write, self.runner.build_clock.wait_until_writes_outdate_the_build)
+
+    def test_until_it_is_checked_it_has_the_default_configuration_and_no_compile_command(self) -> None:
+        self.assertEqual(self.runner.config, Config())
+        self.assertIsNone(self.runner.database.command_for(Path("/project/src/a.cpp")))
+
+
+class PrepareTest(unittest.TestCase):
+    """What a run does before its first test: the checks, unless they were made, and the unmutated build."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.runner.options = RunOptions(build_dir=Path("/build"))
+        self.runner.build_dir = Path("/build")
+        self.runner.source_dir = Path("/project")
+        self.runner.checked = True
+        self.check = self.runner.check = mock.Mock()  # type: ignore[method-assign]
+        self.build = self.runner.build = mock.Mock(return_value=True)  # type: ignore[method-assign]
+        for step in ("find_test_targets", "find_compiled_files", "find_test_headers", "load_build_cache"):
+            setattr(self.runner, step, mock.Mock())
+
+    def test_a_run_that_was_not_checked_is_checked_first(self) -> None:
+        self.runner.checked = False
+        self.runner.prepare()
+        self.check.assert_called_once_with()
+
+    def test_a_run_that_was_checked_is_not_checked_again(self) -> None:
+        self.runner.prepare()
+        self.check.assert_not_called()
+
+    def test_the_unmutated_build_is_announced_and_then_said_to_be_up_to_date_with_the_time_it_took(self) -> None:
+        self.runner.prepare()
+        self.console.status.assert_called_once_with("  building /build…")
+        [[step]] = [call.args for call in self.console.step.call_args_list]
+        self.assertRegex(step, r"^unmutated build is up to date \(\d+\.\ds\)$")
+
+    def test_a_build_that_fails_before_any_mutation_ends_the_run_with_the_command_to_try(self) -> None:
+        self.build.return_value = False
+        with self.assertRaises(StrainError) as raised:
+            self.runner.prepare()
+        self.assertEqual(str(raised.exception), "`cmake --build /build` fails before any mutation")
+
+    def test_since_keeps_the_changed_lines_and_says_how_many_there_are_in_how_many_files(self) -> None:
+        self.runner.options = RunOptions(build_dir=Path("/build"), since="main")
+        changed = {"src/a.cpp": {3, 4}, "src/b.cpp": {9}}
+        with mock.patch("strain.runner.git.changed_lines", return_value=changed) as changed_lines:
+            self.runner.prepare()
+        changed_lines.assert_called_once_with(Path("/project"), "main")
+        self.assertEqual(self.runner.since, changed)
+        self.assertEqual(self.console.step.call_args.args, ("--since main: 3 changed lines in 2 files",))
+
+
+class RunnerBuildTest(unittest.TestCase):
+    def test_a_build_is_shown_as_the_command_it_runs_and_gets_its_target_its_jobs_and_its_variables(self) -> None:
+        runner = object.__new__(Runner)
+        console = runner.console = mock.Mock()
+        runner.build_dir = Path.cwd() / "build"
+        runner.build_jobs = 3
+        runner.build_clock = mock.Mock()
+        environ = {"GCOV_PREFIX": "/aside"}
+
+        with mock.patch("strain.runner.build", return_value=True) as build:
+            self.assertTrue(runner.build("sample_tests", environ))
+
+        console.build_started.assert_called_once_with("cmake --build build --target sample_tests --parallel 3")
+        build.assert_called_once_with(runner.build_dir, "sample_tests", runner.keep_build_output, 3, environ)
+        runner.build_clock.build_finished.assert_called_once_with()
+
+
+class BuildFailureTest(unittest.TestCase):
+    """Why a mutant does not build: its source is checked for syntax, and then each target is built."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.database = self.runner.database = mock.Mock()
+        self.database.command_for.return_value = None
+        self.runner.build_output = ["first line", "second line"]
+        self.build = self.runner.build = mock.Mock(return_value=True)  # type: ignore[method-assign]
+        self.environ = {"GCOV_PREFIX": "/aside"}
+
+    def failure(self, *targets: str | None) -> tuple[str, str] | None:
+        source = mock.Mock()
+        source.path = Path("/project/src/a.cpp")
+        planned = PlannedMutant(source, Suppressions(), MUTANT)
+        return self.runner.build_failure(planned, targets, "the label", self.environ)
+
+    def test_each_target_is_built_with_the_variables_and_both_steps_are_shown_under_the_label(self) -> None:
+        self.assertIsNone(self.failure("unit_tests", "helper"))
+        self.database.command_for.assert_called_once_with(Path("/project/src/a.cpp"))
+        self.assertEqual(
+            self.build.call_args_list, [mock.call("unit_tests", self.environ), mock.call("helper", self.environ)]
+        )
+        self.assertEqual(
+            self.console.status.call_args_list,
+            [mock.call("the label  checking syntax…"), mock.call("the label  building…")],
+        )
+
+    def test_a_target_that_does_not_build_is_a_failed_build_with_the_lines_the_build_printed(self) -> None:
+        self.build.return_value = False
+        self.assertEqual(self.failure(None), ("build failed", "first line\nsecond line"))
+
+    def test_a_source_with_a_syntax_error_is_rejected_with_the_error_and_not_built(self) -> None:
+        command = self.database.command_for.return_value = mock.Mock()
+        command.syntax_errors.return_value = "a.cpp:3:1: error: expected ‘;’"
+        self.assertEqual(self.failure(None), ("rejected by -fsyntax-only", "a.cpp:3:1: error: expected ‘;’"))
+        self.build.assert_not_called()
+
+
+class TestHeadersTest(unittest.TestCase):
+    def test_they_are_beside_the_sources_of_the_test_programs_but_not_in_the_top_folder_of_the_project(self) -> None:
+        runner = object.__new__(Runner)
+        runner.source_dir = Path("/project")
+        sources = {name: Path("/project") / file for name, file in (("unit", "unit.cpp"), ("more", "tests/more.cpp"))}
+        targets = {name: Target(name, frozenset({source})) for name, source in sources.items()}
+        runner.test_targets = {"runs_unit": targets["unit"], "runs_more": targets["more"]}
+        runner.other_programs = OtherPrograms(targets)
+        runner.compiled_files = {
+            "unit": frozenset({sources["unit"], Path("/project/checks.hpp")}),
+            "more": frozenset({sources["more"], Path("/project/tests/helpers.hpp")}),
+        }
+
+        self.assertEqual(runner.find_test_headers(), frozenset({Path("/project/tests/helpers.hpp")}))
+
+
+class ReadSourceTest(unittest.TestCase):
+    def test_bytes_that_are_not_utf8_are_kept_so_that_the_source_can_be_written_back_as_it_was(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "latin1.cpp"
+            path.write_bytes(b"// caf\xe9\n")
+            text = Runner.read_source(path)
+        self.assertEqual(text.encode("utf-8", "surrogateescape"), b"// caf\xe9\n")
+
+
+class CoverageDataTest(unittest.TestCase):
+    """A run needs the coverage data of a project source from the first test that passes."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.runner.source_dir = Path("/project")
+        self.runner.build_dir = Path("/project/build")
+        self.runner.coverage_verified = False
+        c_source = CompileCommand(Path("/project/build"), Path("/project/src/a.c"), ("gcc", "-c", "a.c"))
+        self.runner.database = CompilationDatabase([c_source])
+
+    def test_data_for_a_project_source_is_said_to_be_written_and_is_not_asked_of_the_next_test(self) -> None:
+        self.runner.verify_coverage_data("unit", {Path("/project/src/a.c"): FileCoverage()})
+        self.runner.verify_coverage_data("a_script", {})
+        self.console.step.assert_called_once_with("the tests write coverage data for project sources")
+
+    def test_a_test_that_wrote_none_for_a_project_source_ends_the_run_with_the_flags_to_set(self) -> None:
+        elsewhere = {Path("/usr/include/stdio.h"): FileCoverage(), Path("/project/build/generated.c"): FileCoverage()}
+        with self.assertRaises(StrainError) as raised:
+            self.runner.verify_coverage_data("unit", elsewhere)
+        message = str(raised.exception)
+        self.assertTrue(message.startswith("test unit passed but no coverage data was written for any "), message)
+        self.assertIn(" as well as CMAKE_C_FLAGS: ", message)
+        self.console.step.assert_not_called()
+
+
+class ActionItemsShownTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        # The test was spared a mutant, so that it kills nothing is no finding, and every item is a survivor.
+        self.runner.spared = Counter({"unit": 1})
+        self.survivors = [
+            CombinedResult(
+                replace(MUTANT, line=line), MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, None, (), ("unit",)
+            )
+            for line in range(1, 13)
+        ]
+
+    def shown(self, show_all: bool) -> list[str]:
+        self.runner.options = RunOptions(build_dir=Path("/build"), show_all=show_all)
+        self.runner.show_action_items(self.survivors)
+        return [line for [line] in (call.args for call in self.console.line.call_args_list)]
+
+    def test_the_first_ten_are_shown_under_a_heading_and_numbered_from_one(self) -> None:
+        lines = self.shown(show_all=False)
+        self.console.heading.assert_called_once_with("Action items")
+        self.assertEqual(
+            [line.partition(" `")[0] for line in lines], [f"  {number}. src/a.cpp:{number}" for number in range(1, 11)]
+        )
+
+    def test_all_of_them_are_shown_when_that_is_asked_for(self) -> None:
+        self.assertEqual(len(self.shown(show_all=True)), 12)
+
+    def test_a_run_without_any_shows_no_heading(self) -> None:
+        self.survivors = []
+        self.assertEqual(self.shown(show_all=False), [])
+        self.console.heading.assert_not_called()
+
+
+class TestSummaryTest(unittest.TestCase):
+    def test_the_line_of_a_test_is_bold_and_has_no_score_when_the_test_was_not_given_every_mutant(self) -> None:
+        runner = object.__new__(Runner)
+        console = runner.console = mock.Mock()
+        console.paint.return_value = "the painted line"
+        runner.spared = Counter({"slow": 2})
+        results = [MutantResult(MUTANT, "slow", MutantState.KILLED, None, None)]
+
+        runner.show_test_summary("slow", results, 8)
+
+        [[line, style]] = [call.args for call in console.paint.call_args_list]
+        self.assertEqual(
+            line,
+            "slow       score n/a (2 skipped: killed by an earlier test)   killed 1  sanitizer 0  timeout 0  survived 0",
+        )
+        self.assertEqual(style, BOLD)
+        console.line.assert_called_once_with("  the painted line")
+
+
+class RequireMutantsTest(unittest.TestCase):
+    """Without --since, a run that mutated nothing must not pass."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.runner.options = RunOptions(build_dir=Path("/build"))
+        self.runner.set_aside = set()
+        self.notes = self.runner.compile_time_notes = mock.Mock(return_value=[])  # type: ignore[method-assign]
+
+    def message(self) -> str:
+        with self.assertRaises(StrainError) as raised:
+            self.runner.require_mutants([])
+        return str(raised.exception)
+
+    def test_it_fails_and_says_what_to_check(self) -> None:
+        self.assertEqual(
+            self.message(),
+            "no mutant was generated for any test, so nothing was mutation tested; check that the tests pass, that "
+            f"the build writes coverage data and that {CONFIG_FILE} does not exclude every source",
+        )
+
+    def test_each_note_about_what_only_the_compiler_evaluates_is_a_sentence_after_that(self) -> None:
+        self.notes.return_value = ["the first note", "the second note"]
+        self.assertTrue(self.message().endswith(" every source. the first note. the second note"), self.message())
 
 
 class NeedsGitTest(unittest.TestCase):

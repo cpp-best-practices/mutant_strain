@@ -9,7 +9,7 @@ import subprocess
 from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 
-from .build import Target
+from .build import Target, uses_ninja
 
 # Where `ninja -t deps` starts the entry of an output: `a.cpp.o: #deps 3, deps mtime 1797158565 (VALID)`.
 NINJA_ENTRY = re.compile(r"(?P<output>.+): #deps \d+")
@@ -37,7 +37,9 @@ def make_rules(text: str) -> dict[str, list[str]]:
     """The rules of a dependency file in the syntax of make: each target and its prerequisites."""
     found: dict[str, list[str]] = {}
     for line in text.replace("\\\n", " ").splitlines():
-        target, colon, prerequisites = line.partition(": ") if ": " in line else line.partition(":")
+        # A name can hold a colon, as `C:/project/a.hpp` does: one that a space follows ends the target, and
+        # without such a one the last colon of the line does.
+        target, colon, prerequisites = line.partition(": ") if ": " in line else line.rpartition(":")
         if colon and not line.startswith("#"):
             found[target.strip()] = [word.replace("\\ ", " ") for word in MAKE_WORD.findall(prerequisites)]
     return found
@@ -74,7 +76,7 @@ def compiled_from(build_dir: Path, cache: Mapping[str, str]) -> dict[Path, froze
     `cache` holds the entries of the build's `CMakeCache.txt`. A build that recorded nothing gives nothing.
     """
     build_dir = build_dir.resolve()
-    if cache.get("CMAKE_GENERATOR", "").startswith("Ninja"):
+    if uses_ninja(cache):
         return _from_ninja(build_dir, cache.get("CMAKE_MAKE_PROGRAM", "ninja"))
     return _from_depfiles(build_dir)
 

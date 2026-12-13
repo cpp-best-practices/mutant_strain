@@ -248,14 +248,16 @@ def _qualified_names(tokens: Sequence[Token]) -> Iterator[tuple[int, int, str]]:
             index += 1
             continue
         start = index
-        while (
-            index + 2 < len(tokens)
-            and tokens[index + 1].text == "::"
-            and tokens[index + 2].kind is TokenKind.IDENTIFIER
-        ):
+        parts = [tokens[index].text]
+        while _is_operator(tokens, index + 1, "::") and _is_identifier(tokens, index + 2):
             index += 2
-        yield start, index, "::".join(tokens[position].text for position in range(start, index + 1, 2))
+            parts.append(tokens[index].text)
+        yield start, index, "::".join(parts)
         index += 1
+
+
+def _is_identifier(tokens: Sequence[Token], index: int) -> bool:
+    return index < len(tokens) and tokens[index].kind is TokenKind.IDENTIFIER
 
 
 def _is_operator(tokens: Sequence[Token], index: int, text: str) -> bool:
