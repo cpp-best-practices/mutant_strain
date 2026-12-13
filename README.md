@@ -233,7 +233,9 @@ auto_var_init = "warn"
 mutants = ["a1b2c3d4"]   # equivalent mutants, by ID
 ```
 
-To suppress mutants in source, add `// mutate-off` to the line.
+`arid` names functions and macros whose calls are not worth mutating, such as logging. A pattern suppresses the operators between the parentheses of a matching call, and what is streamed into it with `<<` up to the end of the statement; the rest of the line is still mutated.
+
+To suppress every mutant on a line, add `// mutate-off` to it.
 
 ## Reports
 

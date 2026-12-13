@@ -1,6 +1,6 @@
 import unittest
 
-from strain.mutators import Mutant, apply_mutant, generate_mutants, suppressed_lines
+from strain.mutators import Mutant, apply_mutant, generate_mutants, suppressions
 
 
 def summary(source: str) -> list[tuple[str, str, str]]:
@@ -74,13 +74,80 @@ class ApplyMutantTest(unittest.TestCase):
         self.assertEqual(apply_mutant(source, mutant), "int f() { return a <= b; }")
 
 
-class SuppressedLinesTest(unittest.TestCase):
-    def test_mutate_off_comment(self) -> None:
-        self.assertEqual(suppressed_lines("a + b; // mutate-off\nc + d;\n", arid=()), {1})
+ARID = ("MY_ASSERT", "LOG_*", "spdlog::*", "std::cerr")
+# From the report of whole lines being suppressed: an assertion over two lines, and logging beside other code.
+CALLS = """void f(int a, int b) {
+    MY_ASSERT(a > 0 &&
+              b < 10);
+    LOG_INFO("sum", a + b); int c = a - b;
+    if (a == b) { LOG_INFO("equal"); }
+    (void)c;
+}
+"""
 
-    def test_arid_calls(self) -> None:
-        source = 'LOG_INFO(a + b);\nspdlog::info("{}", c - d);\nkeep(e * f);\n'
-        self.assertEqual(suppressed_lines(source, arid=("LOG_*", "spdlog::*")), {1, 2})
+
+def suppressed(source: str, arid: tuple[str, ...] = ARID) -> list[tuple[int, str, str]]:
+    """Each operator of `source` that is suppressed, with why, as (line, operator, reason)."""
+    where = suppressions(source, arid)
+    reasons = {(mutant.line, mutant.original): where.reason(mutant) for mutant in generate_mutants("f.cpp", source)}
+    return [(line, operator, reason) for (line, operator), reason in reasons.items() if reason is not None]
+
+
+class SuppressionsTest(unittest.TestCase):
+    def test_a_mutate_off_comment_suppresses_its_line(self) -> None:
+        self.assertEqual(
+            suppressed("a + b; // mutate-off\nc + d;\n"), [(1, "+", "line suppressed by a mutate-off comment")]
+        )
+
+    def test_an_arid_call_suppresses_what_is_between_its_parentheses_and_nothing_else_on_its_lines(self) -> None:
+        call = "inside a call that an arid pattern matches"
+        self.assertEqual(suppressed(CALLS), [(2, ">", call), (2, "&&", call), (3, "<", call), (4, "+", call)])
+
+    def test_the_calls_inside_an_arid_call_are_part_of_it(self) -> None:
+        source = 'spdlog::info("{} {}", f(a + b), (c - d)); keep(e * g);\n'
+        self.assertEqual([(line, operator) for line, operator, _ in suppressed(source)], [(1, "+"), (1, "-")])
+
+    def test_what_is_streamed_into_an_arid_call_or_name_is_part_of_it_up_to_the_end_of_the_statement(self) -> None:
+        for source in (
+            'LOG_STREAM(INFO) << "sum " << a + b; int c = a - b;\n',
+            "std::cerr << a + b\n          << '!'; int c = a - b;\n",
+            "if (a > b) { LOG_STREAM(INFO) << a + b; } int c = a - b;\n",
+            # The statement ends where the bracket around it closes, or with the source.
+            "use(std::cerr << a + b) - c;\n",
+            "std::cerr << a + b",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual([operator for _, operator, _ in suppressed(source)], ["+"])
+
+    def test_the_brackets_inside_what_is_streamed_do_not_end_the_statement(self) -> None:
+        source = "std::cerr << f((a + b)) << c - d; int e = g * h;\n"
+        self.assertEqual([operator for _, operator, _ in suppressed(source)], ["+", "-"])
+
+    def test_an_arid_call_ends_with_its_closing_parenthesis(self) -> None:
+        cases = {
+            # A macro that is given an operator: the last token before the parenthesis is part of the call.
+            "LOG_CMP(a, b, <); int c = a - b;\n": ["<"],
+            # What follows the parenthesis directly is not.
+            "int c = LOG_INFO(a + b)-d;\n": ["+"],
+        }
+        for source, operators in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual([operator for _, operator, _ in suppressed(source)], operators)
+
+    def test_an_arid_name_that_is_not_called_suppresses_nothing(self) -> None:
+        sources = (
+            "auto log = &LOG_INFO; int c = a - b;\n",
+            "LOG_INFO(a + b\n",
+            # The name is the last thing in the source.
+            "int c = a - b; auto log = &LOG_INFO",
+        )
+        for source in sources:
+            with self.subTest(source=source):
+                self.assertEqual(suppressed(source), [])
+                self.assertEqual(suppressions(source, ARID).calls, ())
+
+    def test_names_that_no_pattern_matches_suppress_nothing(self) -> None:
+        self.assertEqual(suppressed("LOG_INFO(a + b); spdlog::info(c - d);\n", arid=("keep",)), [])
 
 
 if __name__ == "__main__":

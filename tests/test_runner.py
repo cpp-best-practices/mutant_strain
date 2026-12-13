@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest import mock
 
 from strain.estimate import BuildTimes, Order
-from strain.mutators import Mutant
+from strain.mutators import Mutant, Suppressions
 from strain.results import MutantState, SurvivorKind
 from strain.build import OtherPrograms, Target
 from strain.ctest import RunResult, Scheduling
@@ -47,7 +47,7 @@ class ResumeTest(unittest.TestCase):
         self.runner.run_covering_tests = mock.Mock(side_effect=self.run_tests)  # type: ignore[method-assign]
         source = mock.sentinel.source
         self.entry = CoveredMutant(
-            PlannedMutant(source, frozenset(), MUTANT),
+            PlannedMutant(source, Suppressions(), MUTANT),
             [CoveringTest(name, 0.1, source) for name in ("fast", "middle", "slow")],
         )
 
@@ -141,7 +141,7 @@ class ParallelTestsTest(unittest.TestCase):
 def covered(mutant: Mutant, *durations: float) -> CoveredMutant:
     source = mock.sentinel.source
     return CoveredMutant(
-        PlannedMutant(source, frozenset(), mutant),
+        PlannedMutant(source, Suppressions(), mutant),
         [CoveringTest(f"test{number}", duration, source) for number, duration in enumerate(durations)],
     )
 
