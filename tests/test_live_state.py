@@ -105,6 +105,20 @@ class LiveStateTest(unittest.TestCase):
         [file] = self.state.file_scores()
         self.assertEqual(file.score, 0.5)
 
+    def test_a_test_that_was_not_given_every_mutant_has_no_score_and_is_not_said_to_kill_nothing(self) -> None:
+        self.state.record_result(killed(SECOND_MUTANT), SOURCE, LINE_COVERAGE)
+        self.state.record_result(survived(MUTANT), SOURCE, LINE_COVERAGE)
+        self.assertIn("test sample_tests kills nothing", "\n".join(self.state.findings()))
+        self.assertEqual({tally.name: tally.score for tally in self.state.test_tallies()}["sample_tests"], 0.0)
+        version = self.state.version
+
+        self.state.spare(["sample_tests"])
+
+        self.assertNotIn("kills nothing", "\n".join(self.state.findings()))
+        scores = {tally.name: tally.score for tally in self.state.test_tallies()}
+        self.assertEqual(scores, {"other_tests": 1.0, "sample_tests": None})
+        self.assertGreater(self.state.version, version)
+
     def test_contexts_keep_each_tests_coverage_of_the_line(self) -> None:
         self.state.record_result(survived(MUTANT), SOURCE, LINE_COVERAGE)
         self.state.record_result(survived(MUTANT, "other_tests"), SOURCE, None)

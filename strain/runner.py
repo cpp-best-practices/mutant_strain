@@ -276,6 +276,8 @@ class Runner:
         self.killed: set[str] = set()
         self.build_failures = BuildFailureCache()
         self.results: list[MutantResult] = []
+        # For each test, how many mutants it covers and was not given, because an earlier test had killed them.
+        self.spared: dict[str, int] = {}
         self.engine = Engine.LEXER
         self.checked = False
         self.sites: dict[str, list[OperatorSite]] = {}
@@ -670,6 +672,12 @@ class Runner:
             return None
         return self.evaluate(test, planned, timeout, label)
 
+    def spare(self, tests: Sequence[str]) -> None:
+        """Counts a mutant that `tests` cover and were not given, because an earlier test had killed it."""
+        for test in tests:
+            self.spared[test] = self.spared.get(test, 0) + 1
+        self.console.mutant_spared(tests)
+
     def previous_outcome(self, test: str, mutant: Mutant, events: EventLog) -> Outcome | None:
         previous = events.previous_results().get((test, mutant.id))
         return None if previous is None else Outcome(*previous, detail="from the interrupted run")
@@ -696,6 +704,7 @@ class Runner:
             outcome = self.outcome_for(test, entry, timeout, events, label)
             self.finish_estimate(number - 1)
             if outcome is None:
+                self.spare([test])
                 self.show_mutant(progress, entry.mutant, "skipped", "already killed by an earlier test")
                 self.console.mutant_finished(number - 1, "skipped")
                 continue
@@ -845,7 +854,8 @@ class Runner:
                 self.console.line(f"  · {line}")
 
     def show_action_items(self, combined: Sequence[CombinedResult]) -> None:
-        items = action_items(combined, limit=None if self.options.show_all else DEFAULT_ACTION_ITEMS)
+        limit = None if self.options.show_all else DEFAULT_ACTION_ITEMS
+        items = action_items(combined, limit, self.spared)
         if items:
             self.console.heading("Action items")
             for number, item in enumerate(items, start=1):
@@ -889,7 +899,7 @@ class Runner:
             self.console.heading(f"Test {number}/{len(tests)}: {test}")
             self.console.test_started(test, number, len(tests))
             test_results = self.run_test(test, events)
-            self.console.line(f"  {self.console.paint(summary_line(test, test_results, width), BOLD)}")
+            self.show_test_summary(test, test_results, width)
 
     def baseline_tests(self, tests: Sequence[str], events: EventLog) -> list[BaselinedTest]:
         baselined: list[BaselinedTest] = []
@@ -999,6 +1009,8 @@ class Runner:
         label = f"  {progress} {describe_mutant(mutant)}"
         outcomes = self.covered_outcomes(entry, events, label)
         self.finish_estimate(index)
+        ran = {test.name for test, _ in outcomes}
+        self.spare([test.name for test in entry.tests if test.name not in ran])
         results: list[MutantResult] = []
         for test, outcome in outcomes:
             function = test.source.coverage.function_at(mutant.line)
@@ -1032,8 +1044,11 @@ class Runner:
             return
         width = max(len(test) for test in tests)
         for test in tests:
-            test_results = [result for result in results if result.test == test]
-            self.console.line(f"  {self.console.paint(summary_line(test, test_results, width), BOLD)}")
+            self.show_test_summary(test, [result for result in results if result.test == test], width)
+
+    def show_test_summary(self, test: str, results: Sequence[MutantResult], width: int) -> None:
+        line = summary_line(test, results, width, self.spared.get(test, 0))
+        self.console.line(f"  {self.console.paint(line, BOLD)}")
 
     def run_strategy(self, tests: Sequence[str], events: EventLog) -> None:
         if self.options.strategy is Strategy.PER_MUTANT:

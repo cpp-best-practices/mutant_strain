@@ -73,6 +73,12 @@ class ConsoleOutputTest(unittest.TestCase):
             "t   score n/a   killed 0  sanitizer 0  timeout 0  survived 0",
         )
 
+    def test_summary_of_a_test_that_was_not_given_every_mutant_has_no_score(self) -> None:
+        self.assertEqual(
+            summary_line("t2", [result(LESS, "t2", MutantState.SURVIVED)] * 21, width=2, spared=11),
+            "t2   score n/a (11 skipped: killed by an earlier test)   killed 0  sanitizer 0  timeout 0  survived 21",
+        )
+
     def test_compiler_style_warning(self) -> None:
         combined = combine([result(LESS, "t", MutantState.SURVIVED, SurvivorKind.NOT_REACHED)])[0]
         self.assertEqual(
@@ -95,6 +101,23 @@ class ConsoleOutputTest(unittest.TestCase):
                 "clamp() is pseudo-tested: nothing checks its result",
                 "test t1 kills nothing: its assertions never fail on a mutant",
                 "src/math.cpp:4 `<` → `<=` survived (not_reached): add a test input that takes the other branch",
+                "src/math.cpp:13 `&&` → `||` survived: add a test where `&&` and `||` give different results",
+            ],
+        )
+
+    def test_a_test_that_was_not_given_every_mutant_is_not_said_to_kill_nothing(self) -> None:
+        combined = combine(
+            [
+                result(PLUS, "t1", MutantState.KILLED, function=None),
+                result(AND, "t1", MutantState.SURVIVED, function=None),
+                result(AND, "t2", MutantState.SURVIVED, function=None),
+                result(AND, "t3", MutantState.SURVIVED, function=None),
+            ]
+        )
+        self.assertEqual(
+            action_items(combined, limit=None, spared=["t2"]),
+            [
+                "test t3 kills nothing: its assertions never fail on a mutant",
                 "src/math.cpp:13 `&&` → `||` survived: add a test where `&&` and `||` give different results",
             ],
         )

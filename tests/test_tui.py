@@ -240,6 +240,20 @@ class StrainAppTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(self.console.stop_requested.is_set())
             self.assertTrue(self.console.live_state.stopping)
 
+    async def test_a_test_that_was_not_given_every_mutant_has_no_score_in_the_statistics(self) -> None:
+        async with self.app.run_test(size=SIZE) as pilot:
+            run_two_mutants(self.console)
+            self.console.mutant_evaluated(survived(SECOND_MUTANT, "other_tests"), SOURCE, LINE_COVERAGE)
+            self.console.mutant_spared(["other_tests"])
+            await pilot.press("4")
+            await self.settle(pilot)
+            tests = self.app.query_one("#stats-tests", DataTable)
+            rows = {text_of(row[0]).strip(): row for row in map(tests.get_row_at, range(tests.row_count))}
+            self.assertEqual(text_of(rows["other_tests"][1]).strip(), "n/a")
+            # A grey bar, where a test given every mutant and killing none of them has a red one.
+            self.assertEqual({span.style for span in rows["other_tests"][2].spans if span.end > span.start}, {"grey23"})
+            self.assertEqual(text_of(rows["sample_tests"][1]).strip(), "50.0%")
+
     async def test_finishing_the_run_opens_with_every_mutant_once(self) -> None:
         async with self.app.run_test(size=SIZE) as pilot:
             run_two_mutants(self.console)

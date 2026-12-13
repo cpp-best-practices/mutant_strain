@@ -1,7 +1,7 @@
 """Console summaries, action items, `report.json` and `events.jsonl`."""
 
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -39,10 +39,18 @@ def format_score(score: float | None) -> str:
     return "n/a" if score is None else f"{score * 100:.1f}%"
 
 
-def summary_line(test: str, results: Sequence[MutantResult], width: int) -> str:
+def _own_score(states: Sequence[MutantState], spared: int) -> str:
+    """The score of one test; it has none when it was not given the mutants an earlier test had killed."""
+    if spared:
+        return f"n/a ({spared} skipped: killed by an earlier test)"
+    return format_score(mutation_score(states))
+
+
+def summary_line(test: str, results: Sequence[MutantResult], width: int, spared: int = 0) -> str:
+    """How `test` fared against the mutants it ran on; `spared` counts those it was not given."""
     states = [result.state for result in results]
     return (
-        f"{test:<{width}}   score {format_score(mutation_score(states))}"
+        f"{test:<{width}}   score {_own_score(states, spared)}"
         f"   killed {states.count(MutantState.KILLED)}"
         f"  sanitizer {states.count(MutantState.KILLED_BY_SANITIZER)}"
         f"  timeout {states.count(MutantState.TIMEOUT)}"
@@ -131,13 +139,18 @@ def _pseudo_tested_functions(scored: Sequence[CombinedResult]) -> list[str]:
     return [function for function, killed in detected.items() if not killed]
 
 
-def _tests_that_kill_nothing(scored: Sequence[CombinedResult]) -> list[str]:
+def _tests_that_kill_nothing(scored: Sequence[CombinedResult], spared: Collection[str]) -> list[str]:
     covering = dict.fromkeys(test for entry in scored for test in entry.covered_by)
     killing = {test for entry in scored for test in entry.killed_by}
-    return [test for test in covering if test not in killing]
+    return [test for test in covering if test not in killing and test not in spared]
 
 
-def action_items(combined: Sequence[CombinedResult], limit: int | None) -> list[str]:
+def action_items(combined: Sequence[CombinedResult], limit: int | None, spared: Collection[str] = ()) -> list[str]:
+    """What to do about the results, the widest findings first.
+
+    `spared` names the tests that were not given every mutant they cover, because an earlier test had killed it:
+    what such a test detects is unknown, so it is not said to kill nothing.
+    """
     scored = [entry for entry in combined if entry.state in SCORED_STATES]
     items = [
         *(
@@ -146,7 +159,7 @@ def action_items(combined: Sequence[CombinedResult], limit: int | None) -> list[
         ),
         *(
             f"test {test} kills nothing: its assertions never fail on a mutant"
-            for test in _tests_that_kill_nothing(scored)
+            for test in _tests_that_kill_nothing(scored, spared)
         ),
         *(
             f"{entry.mutant.file}:{entry.mutant.line} {_change(entry)} survived{_survivor_label(entry)}: {hint(entry)}"

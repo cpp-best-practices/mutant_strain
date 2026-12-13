@@ -6,7 +6,7 @@ The TUI reads it under `lock` on its own thread, and redraws whatever `version` 
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TypeVar
 
@@ -91,16 +91,28 @@ class Tally:
     mutants: int
     detected: int
     survived: int
+    # The mutants the group was not given, because an earlier test had killed them.
+    spared: int = 0
+
+    @property
+    def scored(self) -> int:
+        """How many mutants the score is over: none for a group that was not given every mutant it covers."""
+        return 0 if self.spared else self.detected + self.survived
 
     @property
     def score(self) -> float | None:
-        scored = self.detected + self.survived
-        return None if scored == 0 else self.detected / scored
+        return None if self.scored == 0 else self.detected / self.scored
 
 
-def tallies(groups: dict[str, list[MutantState]]) -> list[Tally]:
+def tallies(groups: dict[str, list[MutantState]], spared: Mapping[str, int] | None = None) -> list[Tally]:
     return [
-        Tally(name, len(states), sum(state in DETECTED_STATES for state in states), states.count(MutantState.SURVIVED))
+        Tally(
+            name,
+            len(states),
+            sum(state in DETECTED_STATES for state in states),
+            states.count(MutantState.SURVIVED),
+            (spared or {}).get(name, 0),
+        )
         for name, states in sorted(groups.items())
     ]
 
@@ -137,6 +149,8 @@ class LiveState:
         self.estimate: float | None = None
         self.estimated_at = 0.0
         self.results: list[MutantResult] = []
+        # For each test, how many mutants it covers and was not given, because an earlier test had killed them.
+        self.spared: dict[str, int] = {}
         self.contexts: dict[str, MutantContext] = {}
         self.sources: dict[str, str] = {}
         self.durations: dict[str, float] = {}
@@ -210,6 +224,13 @@ class LiveState:
             if score is not None:
                 self.score_history.append(score)
             self.results_version += 1
+            self._changed()
+
+    def spare(self, tests: Sequence[str]) -> None:
+        with self.lock:
+            for test in tests:
+                self.spared[test] = self.spared.get(test, 0) + 1
+            self._derived.clear()
             self._changed()
 
     def finish_run(self) -> None:
@@ -286,7 +307,7 @@ class LiveState:
         )
 
     def findings(self) -> list[str]:
-        return self._remember("findings", lambda: action_items(self.combined(), limit=None))
+        return self._remember("findings", lambda: action_items(self.combined(), limit=None, spared=self.spared))
 
     def file_scores(self) -> list[FileScore]:
         return self._remember("files", lambda: file_scores(self.combined()))
@@ -307,7 +328,7 @@ class LiveState:
             groups: dict[str, list[MutantState]] = {}
             for result in self.results:
                 groups.setdefault(result.test, []).append(result.state)
-            return tallies(groups)
+            return tallies(groups, self.spared)
 
         return self._remember("tests", compute)
 
