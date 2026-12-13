@@ -126,6 +126,18 @@ RECOGNISER_TEST = """#include "sample.hpp"
 int main() { return is_identifier_start('m') && is_identifier_start('M') && is_identifier_start('_') ? 0 : 1; }
 """
 OTHER_TESTS_CHECKING_ADD = '#include "sample.hpp"\n\nint main() { return add(1, 1) == 2 ? 0 : 1; }\n'
+OTHER_TESTS_CHECKING_NOTHING_SLOWLY = """#include "sample.hpp"
+#include <chrono>
+#include <thread>
+
+int main()
+{
+  std::this_thread::sleep_for(std::chrono::seconds(1));
+  static_cast<void>(add(1, 1));
+  static_cast<void>(clamp_to_zero(5));
+  return 0;
+}
+"""
 # square is checked only by a static_assert, so no test executes it; first_of's `*` mutated to `/` is invalid code.
 COMPILE_TIME_HEADER = "[[nodiscard]] int add(int lhs, int rhs);\n"
 COMPILE_TIME_SOURCE = """#include "sample.hpp"
@@ -348,6 +360,31 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("other_tests    score 0.0%   killed 0  sanitizer 0  timeout 0  survived 1", stdout)
         self.assertIn("test other_tests kills nothing", stdout)
         self.assertEqual(self.mutant_states()[0], (3, "aor", "-", "killed"))
+
+    def test_a_test_that_was_not_given_the_mutants_an_earlier_test_killed_has_no_score_of_its_own(self) -> None:
+        # Slower than sample_tests, which kills the mutant of add first, and it checks nothing itself.
+        (self.root / "tests" / "other_tests.cpp").write_text(OTHER_TESTS_CHECKING_NOTHING_SLOWLY)
+        configure_project(self.root, self.build_dir)
+        for strategy in (("--strategy", "per-test", "--skip-killed"), ("--strategy", "per-mutant")):
+            with self.subTest(strategy=strategy):
+                exit_code, stdout, _ = run_strain(
+                    "--build-dir",
+                    str(self.build_dir),
+                    "--report-dir",
+                    str(self.report_dir),
+                    "--engine",
+                    "lexer",
+                    *strategy,
+                )
+
+                self.assertEqual(exit_code, 0, stdout)
+                self.assertIn(
+                    "other_tests    score n/a (1 skipped: killed by an earlier test)"
+                    "   killed 0  sanitizer 0  timeout 0  survived 2",
+                    stdout,
+                )
+                self.assertIn("sample_tests   score 40.0%   killed 1  sanitizer 1  timeout 0  survived 3", stdout)
+                self.assertNotIn("kills nothing", stdout)
 
     def mutant_events(self) -> list[dict[str, object]]:
         lines = (self.report_dir / "events.jsonl").read_text().splitlines()

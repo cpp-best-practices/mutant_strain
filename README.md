@@ -201,7 +201,7 @@ mutant_strain run --safety-nets=warn
 | `-R` / `-E` | | Include / exclude tests by regex, as in ctest |
 | `--since <ref>` | | Mutate only lines changed since a git ref |
 | `--strategy` | `per-test` | `per-test`, or `per-mutant`: build each mutant once and run its covering tests, fastest first, until one detects it |
-| `--skip-killed` | off | Skip mutants an earlier test already killed |
+| `--skip-killed` | off | Skip mutants an earlier test already killed; a test that was not given every mutant has no score of its own, and its line counts the skipped ones |
 | `--no-build-cache` | off | Don't reuse or save the [build cache](#build-cache) |
 | `--engine` | `auto` | `cppcheck`, `tree-sitter`, `lexer` |
 | `--coverage` | `auto` | `gcov`, `llvm-cov`, `lcov`, `gcovr` |

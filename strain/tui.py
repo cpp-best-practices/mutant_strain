@@ -843,7 +843,7 @@ class StrainApp(App[None]):
         return (
             Text(tally.name),
             score_text(tally.score),
-            bar(tally.detected, tally.detected + tally.survived, 8),
+            bar(tally.detected, tally.scored, 8),
             Text(str(tally.mutants), justify="right"),
             *counts,
             Text(str(tally.survived), style="bold red" if tally.survived else "dim", justify="right"),
@@ -1194,6 +1194,9 @@ class TuiConsole(Console):
 
     def mutant_evaluated(self, result: MutantResult, source: str, line: LineCoverage | None) -> None:
         self.live_state.record_result(result, source, line)
+
+    def mutant_spared(self, tests: Sequence[str]) -> None:
+        self.live_state.spare(tests)
 
     def eta_estimated(self, seconds: float | None) -> None:
         self.live_state.set_estimate(seconds)
