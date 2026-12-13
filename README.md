@@ -367,6 +367,7 @@ mutant_strain run --safety-nets=warn
 # strain.toml
 exclude = ["tests/**", "third_party/**"]
 not_test_code = ["src/app/**"]
+not_vendored = ["src/contrib/graph*"]
 arid = ["LOG_*", "spdlog::*"]
 
 [safety_nets]
@@ -380,6 +381,8 @@ mutants = ["a1b2c3d4"]   # equivalent mutants, by ID
 `exclude` names the files that are never mutated, as paths from the root of the source tree with `*` wildcards.
 
 The sources of a program that a test runs are test code: they are not mutated, and the run says which files it set aside for that reason. So is a header that sits beside the sources of a test program, in a folder that holds no other target's sources, when nothing but test programs includes it. That is right for a test program and wrong for an application that the tests start, as in `add_test(NAME help COMMAND app --help)`. `not_test_code` names the files to mutate all the same.
+
+Code that a project bundles is mutated like its own, and a survivor there says nothing about the project's tests. When mutants are in a folder whose name says third-party code, such as `third_party`, `vendor`, `contrib` or `googletest-1.16.0`, strain warns before it builds the first of them, with the share of the mutants and the `exclude` line that skips the folder. `not_vendored` names the files in such a folder that are the project's own, and ends the warning for them.
 
 `arid` names functions and macros whose calls are not worth mutating, such as logging. A pattern suppresses the operators between the parentheses of a matching call, and what is streamed into it with `<<` up to the end of the statement; the rest of the line is still mutated.
 
@@ -484,7 +487,8 @@ mutant was generated.
   no statements.
 - The engines do not resolve types, so part of the mutants does not compile; they cost a compile each and are reported
   as `compile_error`.
-- Code vendored into the source tree is mutated like the project's own unless `exclude` names it.
+- Code vendored into the source tree is mutated like the project's own unless `exclude` names it. strain warns
+  only when the name of a folder gives it away.
 - Coverage is read with gcov only: Clang's source-based coverage is not read, and MSVC is not supported.
 
 ## Roadmap
