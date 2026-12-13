@@ -218,6 +218,17 @@ class ProjectValidatorFindingsTest(unittest.TestCase):
         assert budget is not None and grace is not None and limit is not None
         self.assertLess(int(budget[1]) + int(grace[1]), int(limit[1]))
 
+    def test_a_surviving_mutant_fails_the_mutation_job(self) -> None:
+        # mutmut exits with success whatever survives, so the job judges the results itself, in a shell that fails
+        # when any command of a pipeline does, and with nothing after the verdict that could hide it.
+        step = job("mutation-testing").partition("- name: Fail on the surviving mutants")[2]
+        self.assertIn("shell: bash", step)
+        [verdict] = [line.strip() for line in step.splitlines() if "tools/mutation_verdict.py" in line]
+        self.assertEqual(
+            verdict.removeprefix("run: "),
+            'mutmut results --all true | python tools/mutation_verdict.py patterns.txt | tee -a "$GITHUB_STEP_SUMMARY"',
+        )
+
     @unittest.skipUnless(MUTMUT, "needs mutmut")
     def test_changed_functions_that_hold_nothing_to_mutate_do_not_fail_the_job(self) -> None:
         # mutmut exits 1 with these words when the patterns match no mutant, which says nothing against the tests.

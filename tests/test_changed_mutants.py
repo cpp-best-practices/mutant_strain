@@ -6,20 +6,10 @@ import tempfile
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
-from types import ModuleType
 
-TOOL = Path(__file__).resolve().parent.parent / "tools" / "changed_mutants.py"
+from tests.tools import load_tool
 
-
-def load_tool() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("changed_mutants", TOOL)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-changed_mutants = load_tool()
+changed_mutants = load_tool("changed_mutants")
 
 SOURCE = """\
 import os
