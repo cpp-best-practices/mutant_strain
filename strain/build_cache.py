@@ -14,8 +14,11 @@ from pathlib import Path
 from .mutators import Mutant
 
 CACHE_DIRECTORY = "strain-cache"
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 FINGERPRINT_LENGTH = 16
+# One section of the file for each outcome a build can give without a test running, in the order of the
+# constructor's arguments.
+SECTIONS = ("build_failures", "compile_time_kills", "warning_rejections")
 
 
 def cache_path(build_dir: Path, commit: str, compile_database: bytes) -> Path:
@@ -45,7 +48,8 @@ class BuildFailureCache:
     """Maps each mutant known not to compile to why; `path` None keeps it in memory for this run only.
 
     A mutant whose build fails only because a `static_assert` or a constant evaluation fails is killed at compile
-    time, a detection rather than invalid code, so it is remembered apart from the build failures.
+    time, a detection rather than invalid code, so it is remembered apart from the build failures. So is a mutant
+    that only a warning treated as an error rejects: it is valid code.
     """
 
     def __init__(
@@ -53,24 +57,29 @@ class BuildFailureCache:
         path: Path | None = None,
         failures: Mapping[str, str] | None = None,
         compile_time_kills: Mapping[str, str] | None = None,
+        warning_rejections: Mapping[str, str] | None = None,
     ) -> None:
         self.path = path
         self._failures = dict(failures or {})
         self._compile_time_kills = dict(compile_time_kills or {})
+        self._warning_rejections = dict(warning_rejections or {})
 
     @classmethod
     def load(cls, path: Path) -> "BuildFailureCache":
         document = _read_document(path)
-        return cls(path, _read_section(document, "build_failures"), _read_section(document, "compile_time_kills"))
+        return cls(path, *(_read_section(document, section) for section in SECTIONS))
 
     def __len__(self) -> int:
-        return len(self._failures) + len(self._compile_time_kills)
+        return len(self._failures) + len(self._compile_time_kills) + len(self._warning_rejections)
 
     def failure(self, mutant: Mutant) -> str | None:
         return self._failures.get(mutant.key)
 
     def compile_time_kill(self, mutant: Mutant) -> str | None:
         return self._compile_time_kills.get(mutant.key)
+
+    def warning_rejection(self, mutant: Mutant) -> str | None:
+        return self._warning_rejections.get(mutant.key)
 
     def add(self, mutant: Mutant, detail: str) -> None:
         """Records the failure and saves at once, so an interrupted run keeps what it learned."""
@@ -81,14 +90,18 @@ class BuildFailureCache:
         self._compile_time_kills[mutant.key] = detail
         self._save()
 
+    def add_warning_rejection(self, mutant: Mutant, detail: str) -> None:
+        self._warning_rejections[mutant.key] = detail
+        self._save()
+
     def _save(self) -> None:
         if self.path is None:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        sections = (self._failures, self._compile_time_kills, self._warning_rejections)
         document = {
             "version": FORMAT_VERSION,
-            "build_failures": dict(sorted(self._failures.items())),
-            "compile_time_kills": dict(sorted(self._compile_time_kills.items())),
+            **{section: dict(sorted(entries.items())) for section, entries in zip(SECTIONS, sections)},
         }
         partial = self.path.with_suffix(".partial")
         partial.write_text(json.dumps(document, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")

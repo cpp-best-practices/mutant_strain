@@ -72,6 +72,7 @@ STATE_GLYPHS: dict[str, str] = {
     MutantState.SURVIVED: "✗",
     MutantState.SKIPPED_UNEVALUATED: "·",
     MutantState.COMPILE_ERROR: "⊘",
+    MutantState.REJECTED_BY_WARNING: "⊘",
     MutantState.IGNORED: "○",
     RUNNING: "▶",
     PENDING: "·",
@@ -84,6 +85,7 @@ STATE_STYLES: dict[str, str] = {
     MutantState.SURVIVED: "bold red",
     MutantState.SKIPPED_UNEVALUATED: "dim",
     MutantState.COMPILE_ERROR: "dim",
+    MutantState.REJECTED_BY_WARNING: "dim",
     MutantState.IGNORED: "dim",
     RUNNING: "bold cyan",
     PENDING: "dim",
@@ -93,6 +95,7 @@ SHORT_STATES: dict[str, str] = {
     MutantState.KILLED_BY_SANITIZER: "sanitizer",
     MutantState.KILLED_AT_COMPILE_TIME: "constexpr",
     MutantState.COMPILE_ERROR: "no build",
+    MutantState.REJECTED_BY_WARNING: "-Werror",
     MutantState.SKIPPED_UNEVALUATED: "skipped",
 }
 STATE_COLUMN_WIDTH = 2 + max(len(SHORT_STATES.get(state, state)) for state in [*MutantState, RUNNING, PENDING])

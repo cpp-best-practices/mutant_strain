@@ -32,6 +32,7 @@ from .build_cache import BuildFailureCache, cache_path
 from .compile_time import NOT_COMPILE_TIME, compile_time_only_lines, error_messages, is_constant_evaluation_failure
 from .config import CONFIG_FILE, Config, load_config
 from .console import BOLD, DIM, RED, STATE_STYLES, YELLOW, UiMode, create_console, plural, score_style
+from .diagnostics import rejecting_warnings
 from .coverage import FileCoverage, GcovCoverage
 from .estimate import BuildTimes, Eta, Order, format_eta
 from .journal import Journal
@@ -585,6 +586,11 @@ class Runner:
             reason = error_messages(diagnostics)[0]
             self.build_failures.add_compile_time_kill(planned.mutant, reason)
             return Outcome(MutantState.KILLED_AT_COMPILE_TIME, detail=reason)
+        warnings = rejecting_warnings(diagnostics)
+        if warnings:
+            reason = f"rejected by {', '.join(warnings)}"
+            self.build_failures.add_warning_rejection(planned.mutant, reason)
+            return Outcome(MutantState.REJECTED_BY_WARNING, detail=reason)
         self.build_failures.add(planned.mutant, detail)
         return Outcome(MutantState.COMPILE_ERROR, detail=detail)
 
@@ -612,12 +618,14 @@ class Runner:
 
     def known_build_failure(self, planned: PlannedMutant) -> Outcome | None:
         """The outcome a mutant known to break the build gets without mutating or building anything."""
-        kill = self.build_failures.compile_time_kill(planned.mutant)
-        if kill is not None:
-            return Outcome(MutantState.KILLED_AT_COMPILE_TIME, detail=f"{kill}, known from the cache")
-        failure = self.build_failures.failure(planned.mutant)
-        return (
-            None if failure is None else Outcome(MutantState.COMPILE_ERROR, detail=f"{failure}, known from the cache")
+        known = (
+            (MutantState.KILLED_AT_COMPILE_TIME, self.build_failures.compile_time_kill(planned.mutant)),
+            (MutantState.REJECTED_BY_WARNING, self.build_failures.warning_rejection(planned.mutant)),
+            (MutantState.COMPILE_ERROR, self.build_failures.failure(planned.mutant)),
+        )
+        return next(
+            (Outcome(state, detail=f"{detail}, known from the cache") for state, detail in known if detail is not None),
+            None,
         )
 
     def run_mutated(self, test: str, timeout: float, coverage: FileCoverage, line: int, label: str) -> Outcome:

@@ -55,6 +55,22 @@ class BuildFailureCacheTest(unittest.TestCase):
         self.assertIsNone(reloaded.compile_time_kill(SAME_ID_ELSEWHERE))
         self.assertEqual(len(reloaded), 1)
 
+    def test_mutants_a_warning_rejects_survive_a_reload_apart_from_build_failures(self) -> None:
+        BuildFailureCache.load(self.path).add_warning_rejection(BROKEN, "rejected by -Werror=parentheses")
+
+        reloaded = BuildFailureCache.load(self.path)
+
+        self.assertEqual(reloaded.warning_rejection(BROKEN), "rejected by -Werror=parentheses")
+        self.assertIsNone(reloaded.failure(BROKEN))
+        self.assertIsNone(reloaded.compile_time_kill(BROKEN))
+        self.assertIsNone(reloaded.warning_rejection(SAME_ID_ELSEWHERE))
+        self.assertEqual(len(reloaded), 1)
+
+    def test_a_cache_from_before_warnings_were_told_apart_is_an_empty_cache(self) -> None:
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text(json.dumps({"version": 1, "build_failures": {BROKEN.key: "rejected by -fsyntax-only"}}))
+        self.assertEqual(len(BuildFailureCache.load(self.path)), 0)
+
     def test_an_in_memory_cache_writes_nothing(self) -> None:
         cache = BuildFailureCache()
         cache.add(BROKEN, "build failed")
