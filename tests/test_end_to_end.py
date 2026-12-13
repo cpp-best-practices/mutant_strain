@@ -138,6 +138,8 @@ int main()
   return 0;
 }
 """
+# The sum is only there to be passed to a call that strain.toml names as arid; the difference is the result.
+ARID_CALL_BESIDE_OTHER_CODE = "\nint difference(int a, int b) { static_cast<void>(offset(a + b)); return a - b; }\n"
 # Either `&&` mutated to `||` is valid C++ that -Wparentheses warns about.
 ALL_OF_THREE = "\nbool all(bool a, bool b, bool c) { return a && b && c; }\n"
 ALL_OF_THREE_TEST = """#include "sample.hpp"
@@ -543,6 +545,23 @@ class EndToEndTest(unittest.TestCase):
                 statuses = {mutant["status"] for mutant in report["files"]["src/sample.cpp"]["mutants"][-2:]}
                 self.assertEqual(statuses, {"CompileError"})
         self.assertEqual(source.read_text().count("a && b && c"), 1)
+
+    def test_an_arid_call_suppresses_its_own_operators_and_not_the_rest_of_its_line(self) -> None:
+        source = self.root / "src" / "sample.cpp"
+        source.write_text(source.read_text() + ARID_CALL_BESIDE_OTHER_CODE)
+        header = self.root / "include" / "sample.hpp"
+        header.write_text(header.read_text().replace("#endif", "int difference(int a, int b);\n#endif"))
+        tests = self.root / "tests" / "sample_tests.cpp"
+        tests.write_text(tests.read_text().replace("  return 0;", "  return difference(5, 3) == 2 ? 0 : 1;"))
+        (self.root / "strain.toml").write_text('exclude = ["tests/**"]\narid = ["offset"]\n')
+        configure_project(self.root, self.build_dir)
+
+        exit_code, stdout, _ = self.run_sample_tests("lexer")
+
+        self.assertEqual(exit_code, 0, stdout)
+        self.assertEqual(self.mutant_states()[-2:], [(22, "aor", "-", "ignored"), (22, "aor", "+", "killed")])
+        self.assertRegex(stdout, r"ignored +src/sample\.cpp:22:\d+ .* inside a call that an arid pattern matches")
+        self.assertRegex(stdout, r"ignored +src/sample\.cpp:15:\d+ .* line suppressed by a mutate-off comment")
 
     def test_the_per_mutant_strategy_uses_the_build_cache(self) -> None:
         configure_project(self.root, self.build_dir)

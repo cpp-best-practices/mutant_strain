@@ -1,5 +1,7 @@
 """atheris fuzz target: the lexer engine reads any source, and every mutant it finds applies where it says it does.
 
+So does every call an `arid` pattern suppresses.
+
 Run it as `python fuzz/fuzz_mutators.py -max_total_time=60`; any libFuzzer option works.
 """
 
@@ -9,7 +11,7 @@ import atheris
 
 with atheris.instrument_imports():
     from strain.lexer import tokenize
-    from strain.mutators import Engine, apply_mutant, generate_mutants, suppressed_lines
+    from strain.mutators import Engine, apply_mutant, generate_mutants, suppressions
 
 
 def check_tokens_lie_in_the_source(source: str) -> None:
@@ -29,11 +31,17 @@ def check_mutants_replace_only_their_operator(source: str) -> None:
             raise AssertionError(f"mutant {mutant!r} did not write its replacement")
 
 
+def check_arid_calls_lie_in_the_source(source: str) -> None:
+    for start, end in suppressions(source, ["std::*", "LOG*"]).calls:
+        if not 0 <= start < end <= len(source):
+            raise AssertionError(f"the arid call from {start} to {end} is not in a source of {len(source)}")
+
+
 def test_one_input(data: bytes) -> None:
     source = atheris.FuzzedDataProvider(data).ConsumeUnicodeNoSurrogates(len(data))
     check_tokens_lie_in_the_source(source)
     check_mutants_replace_only_their_operator(source)
-    suppressed_lines(source, ["std::*"])
+    check_arid_calls_lie_in_the_source(source)
 
 
 def main() -> None:

@@ -7,7 +7,7 @@ from collections.abc import Collection, Iterator, Sequence
 from dataclasses import dataclass
 
 from . import cppcheck_engine, tree_sitter_engine
-from .lexer import Token, TokenKind, tokenize
+from .lexer import Token, TokenKind, closing_bracket, nesting_change, tokenize
 from .operator_sites import EngineError, OperatorSite, ParsingEngine
 
 REPLACEMENTS: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -240,7 +240,8 @@ def apply_mutant(source: str, mutant: Mutant) -> str:
     return source[: mutant.offset] + mutant.replacement + source[end:]
 
 
-def _qualified_names(tokens: Sequence[Token]) -> Iterator[tuple[int, str]]:
+def _qualified_names(tokens: Sequence[Token]) -> Iterator[tuple[int, int, str]]:
+    """Each name of `tokens`, `a` or `a::b::c`, with where it starts and where its last token is."""
     index = 0
     while index < len(tokens):
         if tokens[index].kind is not TokenKind.IDENTIFIER:
@@ -253,15 +254,67 @@ def _qualified_names(tokens: Sequence[Token]) -> Iterator[tuple[int, str]]:
             and tokens[index + 2].kind is TokenKind.IDENTIFIER
         ):
             index += 2
-        yield tokens[start].line, "::".join(tokens[position].text for position in range(start, index + 1, 2))
+        yield start, index, "::".join(tokens[position].text for position in range(start, index + 1, 2))
         index += 1
 
 
-def suppressed_lines(source: str, arid: Sequence[str]) -> set[int]:
+def _is_operator(tokens: Sequence[Token], index: int, text: str) -> bool:
+    return index < len(tokens) and tokens[index].kind is TokenKind.OPERATOR and tokens[index].text == text
+
+
+def _statement_end(tokens: Sequence[Token], index: int, source_length: int) -> int:
+    """The offset at which the statement around `tokens[index]` ends: its `;`, or the bracket that closes around it."""
+    depth = 0
+    for token in tokens[index:]:
+        depth += nesting_change(token)
+        if depth < 0 or (depth == 0 and token.kind is TokenKind.OPERATOR and token.text == ";"):
+            return token.offset
+    return source_length
+
+
+def _arid_range(tokens: Sequence[Token], start: int, last: int, source_length: int) -> tuple[int, int] | None:
+    """The offsets that the arid name in `tokens[start]` to `tokens[last]` suppresses, or None when it has no use.
+
+    That is its call, up to the closing parenthesis, and what is streamed into the call or the name with `<<`, as
+    stream-style logging does, up to the end of the statement.
+    """
+    end = last
+    if _is_operator(tokens, last + 1, "("):
+        closing = closing_bracket(tokens, last + 1)
+        if closing is None:
+            return None
+        end = closing
+    if _is_operator(tokens, end + 1, "<<"):
+        return tokens[start].offset, _statement_end(tokens, end + 1, source_length)
+    return None if end == last else (tokens[start].offset, tokens[end].offset + 1)
+
+
+@dataclass(frozen=True, slots=True)
+class Suppressions:
+    """Where one source's mutants are suppressed."""
+
+    # The lines that carry a `// mutate-off` comment.
+    lines: frozenset[int] = frozenset()
+    # From an arid name to the end of its call, as offsets: the first one in it and the first one after it.
+    calls: tuple[tuple[int, int], ...] = ()
+
+    def reason(self, mutant: Mutant) -> str | None:
+        """Why `mutant` is suppressed, or None when it is not."""
+        if mutant.line in self.lines:
+            return "line suppressed by a mutate-off comment"
+        if any(start <= mutant.offset < end for start, end in self.calls):
+            return "inside a call that an arid pattern matches"
+        return None
+
+
+def suppressions(source: str, arid: Sequence[str]) -> Suppressions:
+    """What `// mutate-off` comments and the calls of names matching an `arid` pattern suppress in `source`."""
     tokens = tokenize(source)
-    lines = {token.line for token in tokens if token.kind is TokenKind.COMMENT and MUTATE_OFF in token.text}
+    lines = frozenset(token.line for token in tokens if token.kind is TokenKind.COMMENT and MUTATE_OFF in token.text)
     code = [token for token in tokens if token.kind is not TokenKind.COMMENT]
-    lines.update(
-        line for line, name in _qualified_names(code) if any(fnmatch.fnmatchcase(name, pattern) for pattern in arid)
+    ranges = (
+        _arid_range(code, start, last, len(source))
+        for start, last, name in _qualified_names(code)
+        if any(fnmatch.fnmatchcase(name, pattern) for pattern in arid)
     )
-    return lines
+    return Suppressions(lines, tuple(found for found in ranges if found is not None))

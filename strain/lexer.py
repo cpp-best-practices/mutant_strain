@@ -2,6 +2,7 @@
 
 import enum
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 
@@ -191,3 +192,24 @@ def tokenize(source: str) -> list[Token]:
     while scanner.offset < len(source):
         scanner.scan_one()
     return scanner.tokens
+
+
+OPENING_BRACKETS = frozenset({"(", "[", "{"})
+CLOSING_BRACKETS = frozenset({")", "]", "}"})
+
+
+def nesting_change(token: Token) -> int:
+    """1 for a bracket that opens a group, -1 for one that closes it, 0 for every other token."""
+    if token.kind is not TokenKind.OPERATOR:
+        return 0
+    return (token.text in OPENING_BRACKETS) - (token.text in CLOSING_BRACKETS)
+
+
+def closing_bracket(tokens: Sequence[Token], opening: int) -> int | None:
+    """Where the bracket that `tokens[opening]` opens is closed, or None when the source ends first."""
+    depth = 0
+    for position in range(opening, len(tokens)):
+        depth += nesting_change(tokens[position])
+        if depth == 0:
+            return position
+    return None

@@ -9,7 +9,7 @@ import re
 from collections.abc import Collection, Sequence
 
 from .coverage import FileCoverage
-from .lexer import Token, TokenKind, tokenize
+from .lexer import Token, TokenKind, closing_bracket, tokenize
 
 COMPILE_TIME_SPECIFIERS = frozenset({"constexpr", "consteval"})
 NOT_COMPILE_TIME = "not mutated: evaluated at compile time only"
@@ -26,15 +26,6 @@ CONSTANT_EVALUATION_FAILURE = re.compile(
     r"|array subscript value .* is outside the bounds of array|dereferencing a null pointer"
     r"|call to non-\W?constexpr\W? function"
 )
-
-
-def _closing_brace(tokens: Sequence[Token], opening: int) -> int | None:
-    depth = 0
-    for position in range(opening, len(tokens)):
-        depth += {"{": 1, "}": -1}.get(tokens[position].text, 0)
-        if depth == 0:
-            return position
-    return None
 
 
 def _is_initializer_brace(tokens: Sequence[Token], position: int, in_initializers: bool) -> bool:
@@ -85,7 +76,7 @@ def _body_start(tokens: Sequence[Token], specifier: int) -> int | None:
 
 def _function_lines(tokens: Sequence[Token], specifier: int) -> range:
     opening = _body_start(tokens, specifier)
-    closing = None if opening is None else _closing_brace(tokens, opening)
+    closing = None if opening is None else closing_bracket(tokens, opening)
     if closing is None:
         return range(0)
     return range(tokens[specifier].line, tokens[closing].line + 1)

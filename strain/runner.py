@@ -39,13 +39,14 @@ from .journal import Journal
 from .mutators import (
     Engine,
     Mutant,
+    Suppressions,
     apply_mutant,
     describe_mutant,
     fallback_engine,
     mutants_at,
     operator_sites,
     resolve_engine,
-    suppressed_lines,
+    suppressions,
 )
 from .operator_sites import EngineError, OperatorSite
 from .html_report import html_report
@@ -162,7 +163,7 @@ def short_path(path: Path) -> str:
 @dataclass(frozen=True, slots=True)
 class PlannedMutant:
     source: SourceFile
-    suppressed: frozenset[int]
+    suppressed: Suppressions
     mutant: Mutant
 
 
@@ -528,7 +529,7 @@ class Runner:
         self.console.step(f"coverage: {plural(executed, 'executed line')} in {plural(len(sources), 'project file')}")
         planned: list[PlannedMutant] = []
         for source in sources:
-            suppressed = frozenset(suppressed_lines(source.text, self.config.arid))
+            suppressed = suppressions(source.text, self.config.arid)
             mutants = self.mutants_for(source)
             lines = {mutant.line for mutant in mutants}
             self.console.note(f"{source.relative}: {plural(len(mutants), 'mutant')} on {plural(len(lines), 'line')}")
@@ -691,8 +692,9 @@ class Runner:
         return None if previous is None else Outcome(*previous, detail="from the interrupted run")
 
     def ignored_outcome(self, planned: PlannedMutant) -> Outcome | None:
-        if planned.mutant.line in planned.suppressed:
-            return Outcome(MutantState.IGNORED, detail="line suppressed by a mutate-off comment or arid pattern")
+        suppressed = planned.suppressed.reason(planned.mutant)
+        if suppressed is not None:
+            return Outcome(MutantState.IGNORED, detail=suppressed)
         if planned.mutant.id in self.config.ignored_mutants:
             return Outcome(MutantState.IGNORED, detail=f"ignored in {CONFIG_FILE}")
         return None
@@ -929,7 +931,7 @@ class Runner:
         covered: dict[str, CoveredMutant] = {}
         for test in sorted(tests, key=lambda test: (test.duration, test.name)):
             for source in test.sources:
-                suppressed = frozenset(suppressed_lines(source.text, self.config.arid))
+                suppressed = suppressions(source.text, self.config.arid)
                 for mutant in self.mutants_for(source):
                     entry = covered.setdefault(mutant.id, CoveredMutant(PlannedMutant(source, suppressed, mutant)))
                     entry.tests.append(CoveringTest(test.name, test.duration, source))
