@@ -9,7 +9,9 @@ from typing import Any, Self, TextIO
 
 from . import NAME
 from .mutators import Mutant
-from .patterns import pattern_lines, patterns_json
+from .config import CONFIG_FILE
+from .console import plural
+from .patterns import find_assertions, pattern_lines, patterns_json
 from .results import (
     DETECTED_STATES,
     CombinedResult,
@@ -64,7 +66,12 @@ def _change(entry: CombinedResult) -> str:
 
 
 def _survivor_label(entry: CombinedResult) -> str:
-    return "" if entry.survivor is None else f" ({entry.survivor})"
+    """` (not_detected, in MY_ASSERT)`: the kind of survivor, and the assertion macro whose call it lies in."""
+    notes = [
+        *([] if entry.survivor is None else [str(entry.survivor)]),
+        *([] if entry.assertion is None else [f"in {entry.assertion}"]),
+    ]
+    return f" ({', '.join(notes)})" if notes else ""
 
 
 def compiler_warning(entry: CombinedResult, source_root: Path) -> str:
@@ -119,6 +126,8 @@ def file_scores(combined: Iterable[CombinedResult]) -> list[FileScore]:
 
 
 def hint(entry: CombinedResult) -> str:
+    if entry.assertion is not None:
+        return f"test that `{entry.assertion}` fails, or name it under `arid` in {CONFIG_FILE}"
     if entry.survivor is SurvivorKind.NOT_REACHED:
         return NOT_REACHED_HINT
     if entry.mutant.operator == "aor":
@@ -172,7 +181,8 @@ def action_items(combined: Sequence[CombinedResult], limit: int | None, spared: 
     what such a test detects is unknown, so it is not said to kill nothing.
     """
     scored = [entry for entry in combined if entry.state in SCORED_STATES]
-    by_function = _by_function(scored)
+    # A mutant in an assertion says nothing of whether the tests check what its function does.
+    by_function = _by_function([entry for entry in scored if entry.assertion is None])
     items = [
         *(
             f"{_short_function_name(function)} is pseudo-tested: {len(entries)} mutants survive in it and none is "
@@ -184,11 +194,12 @@ def action_items(combined: Sequence[CombinedResult], limit: int | None, spared: 
             f"test {test} kills nothing: its assertions never fail on a mutant"
             for test in _tests_that_kill_nothing(scored, spared)
         ),
+        *(group.summary() for group in find_assertions(scored)),
         *(
             f"{entry.mutant.file}:{entry.mutant.line} {_change(entry)} survived{_survivor_label(entry)}"
             f"{_alone_in_its_function(entry, by_function)}: {hint(entry)}"
             for entry in scored
-            if entry.state is MutantState.SURVIVED
+            if entry.state is MutantState.SURVIVED and entry.assertion is None
         ),
     ]
     return items[:limit]
@@ -204,6 +215,22 @@ def _markdown_threshold(score: float | None, threshold: float | None) -> str:
     if score * 100 < threshold:
         return f" ❌ below the {threshold:g}% threshold"
     return f" ✅ meets the {threshold:g}% threshold"
+
+
+def assertion_note(combined: Sequence[CombinedResult]) -> str | None:
+    """The score without the mutants in the calls of assertion macros, when the score counts any.
+
+    A passing test detects a changed assertion only when it then fails, so these mutants measure something else than
+    the others do. The score counts them, and this gives it without them.
+    """
+    inside = [entry.state for entry in combined if entry.assertion is not None and entry.state in SCORED_STATES]
+    if not inside:
+        return None
+    score = mutation_score(entry.state for entry in combined if entry.assertion is None)
+    return (
+        f"{format_score(score)} without the {plural(len(inside), 'mutant')} in assertion macros, "
+        f"{inside.count(MutantState.SURVIVED)} of which survived"
+    )
 
 
 def _markdown_counts(combined: Sequence[CombinedResult]) -> str:
@@ -265,9 +292,11 @@ def markdown_summary(
     if not combined:
         return "\n".join([*heading, f"**Nothing was mutation tested.** {no_mutants}", *note_lines]) + "\n"
     score = mutation_score(entry.state for entry in combined)
+    without_assertions = assertion_note(combined)
     lines = [
         *heading,
         f"**Mutation score: {format_score(score)}**{_markdown_threshold(score, threshold)}",
+        *([] if without_assertions is None else ["", without_assertions]),
         "",
         _markdown_counts(combined),
         *note_lines,
@@ -293,6 +322,7 @@ def _mutant_element(entry: CombinedResult) -> dict[str, Any]:
         "statusReason": str(entry.state),
         "killedBy": list(entry.killed_by),
         "coveredBy": list(entry.covered_by),
+        **({} if entry.assertion is None else {"description": f"in a call of {entry.assertion}"}),
     }
 
 

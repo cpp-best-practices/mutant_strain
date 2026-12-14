@@ -168,12 +168,14 @@ def _arid_range(tokens: Sequence[Token], start: int, last: int, source_length: i
 
 @dataclass(frozen=True, slots=True)
 class Suppressions:
-    """Where one source's mutants are suppressed."""
+    """Where one source's mutants are suppressed, and where they lie in an assertion."""
 
     # The lines that carry a `// mutate-off` comment.
     lines: frozenset[int] = frozenset()
     # From an arid name to the end of its call, as offsets: the first one in it and the first one after it.
     calls: tuple[tuple[int, int], ...] = ()
+    # The calls of assertion macros, as offsets like those of `calls`, each with the name that is called.
+    assertions: tuple[tuple[int, int, str], ...] = ()
 
     def reason(self, mutant: Mutant) -> str | None:
         """Why `mutant` is suppressed, or None when it is not."""
@@ -183,15 +185,28 @@ class Suppressions:
             return "inside a call that an arid pattern matches"
         return None
 
+    def assertion(self, mutant: Mutant) -> str | None:
+        """The assertion macro whose call `mutant` lies in, or None when it lies in none."""
+        return next((name for start, end, name in self.assertions if start <= mutant.offset < end), None)
 
-def suppressions(source: str, arid: Sequence[str]) -> Suppressions:
-    """What `// mutate-off` comments and the calls of names matching an `arid` pattern suppress in `source`."""
+
+def _calls(code: Sequence[Token], source_length: int, patterns: Sequence[str]) -> Iterator[tuple[int, int, str]]:
+    """The calls in `code` of the names that match one of `patterns`: where each starts and ends, and its name."""
+    for start, last, name in _qualified_names(code):
+        if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns):
+            found = _arid_range(code, start, last, source_length)
+            if found is not None:
+                yield (*found, name)
+
+
+def suppressions(source: str, arid: Sequence[str], assertions: Sequence[str] = ()) -> Suppressions:
+    """What `// mutate-off` comments and the calls of names matching an `arid` pattern suppress in `source`.
+
+    The calls of names matching one of `assertions` suppress nothing: they are found so that a mutant in one of them
+    can be told apart.
+    """
     tokens = tokenize(source)
     lines = frozenset(token.line for token in tokens if token.kind is TokenKind.COMMENT and MUTATE_OFF in token.text)
     code = compiled(tokens)
-    ranges = (
-        _arid_range(code, start, last, len(source))
-        for start, last, name in _qualified_names(code)
-        if any(fnmatch.fnmatchcase(name, pattern) for pattern in arid)
-    )
-    return Suppressions(lines, tuple(found for found in ranges if found is not None))
+    arid_calls = tuple((start, end) for start, end, _ in _calls(code, len(source), arid))
+    return Suppressions(lines, arid_calls, tuple(_calls(code, len(source), assertions)))

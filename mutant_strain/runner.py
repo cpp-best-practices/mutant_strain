@@ -70,6 +70,7 @@ from .report import (
     EventLog,
     FileScore,
     action_items,
+    assertion_note,
     compiler_warning,
     file_scores,
     format_score,
@@ -681,6 +682,10 @@ class Runner:
             for line in sorted(candidates - self.runtime_lines.get(file, set()))
         ]
 
+    def suppressions_of(self, source: SourceFile) -> Suppressions:
+        """Where the mutants of `source` are suppressed, and where they lie in the call of an assertion macro."""
+        return suppressions(source.text, self.config.arid, self.config.assertions)
+
     def plan_mutants(self, sources: Sequence[SourceFile], targets: Sequence[str]) -> list[PlannedMutant]:
         """The mutants of `sources` for a test whose `targets` are built for each of them."""
         executed = sum(len(source.coverage.executed_lines()) for source in sources)
@@ -688,7 +693,7 @@ class Runner:
         self.console.step(f"coverage: {plural(executed, 'executed line')} in {plural(covered, 'project file')}")
         planned: list[PlannedMutant] = []
         for source in sources:
-            suppressed = suppressions(source.text, self.config.arid)
+            suppressed = self.suppressions_of(source)
             mutants = self.mutants_for(source)
             self.console.note(mutants_note(source.relative, mutants, [self.units_rebuilt(source.path, targets)]))
             planned += [PlannedMutant(source, suppressed, mutant) for mutant in mutants]
@@ -934,7 +939,8 @@ class Runner:
                 self.console.mutant_finished(number - 1, "skipped")
                 continue
             function = entry.source.coverage.function_at(entry.mutant.line)
-            results.append(MutantResult(entry.mutant, test, outcome.state, outcome.survivor, function))
+            assertion = entry.suppressed.assertion(entry.mutant)
+            results.append(MutantResult(entry.mutant, test, outcome.state, outcome.survivor, function, assertion))
             self.record(results[-1], events)
             self.console.mutant_evaluated(
                 results[-1], entry.source.text, entry.source.coverage.lines.get(entry.mutant.line)
@@ -995,6 +1001,7 @@ class Runner:
             replacement=mutant.replacement,
             state=result.state,
             survivor=result.survivor,
+            assertion=result.assertion,
             eta=self.remaining_estimate(),
         )
 
@@ -1112,6 +1119,9 @@ class Runner:
         console.line(
             f"  {console.paint('mutation score', BOLD)} {console.score(percent)}{self.threshold_note(percent)}"
         )
+        without_assertions = assertion_note(combined)
+        if without_assertions is not None:
+            console.line(f"  {console.paint(without_assertions, DIM)}")
         report_dir = self.options.report_dir
         console.field("html", str(report_dir / "index.html"), 8)
         console.field("markdown", str(report_dir / "summary.md"), 8)
@@ -1163,7 +1173,7 @@ class Runner:
         covered: dict[str, CoveredMutant] = {}
         for test in sorted(tests, key=lambda test: (test.duration, test.name)):
             for source in test.sources:
-                suppressed = suppressions(source.text, self.config.arid)
+                suppressed = self.suppressions_of(source)
                 for mutant in self.mutants_for(source):
                     entry = covered.setdefault(mutant.id, CoveredMutant(PlannedMutant(source, suppressed, mutant)))
                     entry.tests.append(CoveringTest(test.name, test.duration, source))
@@ -1263,7 +1273,8 @@ class Runner:
         results: list[MutantResult] = []
         for test, outcome in outcomes:
             function = test.source.coverage.function_at(mutant.line)
-            results.append(MutantResult(mutant, test.name, outcome.state, outcome.survivor, function))
+            assertion = entry.planned.suppressed.assertion(mutant)
+            results.append(MutantResult(mutant, test.name, outcome.state, outcome.survivor, function, assertion))
             self.record(results[-1], events)
             self.console.mutant_evaluated(results[-1], test.source.text, test.source.coverage.lines.get(mutant.line))
             self.show_mutant(progress, mutant, outcome.state, f"{test.name}: {outcome.detail}")

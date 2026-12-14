@@ -7,7 +7,7 @@ from html import escape
 from . import NAME
 from .console import HIGH_SCORE, LOW_SCORE
 from .patterns import pattern_lines
-from .report import NO_MUTANTS, TAB_WIDTH, FileScore, file_scores, format_score, hint
+from .report import NO_MUTANTS, TAB_WIDTH, FileScore, assertion_note, file_scores, format_score, hint
 from .results import DETECTED_STATES, CombinedResult, MutantState, mutation_score
 
 KILLED_CLASS = "killed"
@@ -162,9 +162,11 @@ def _counts(combined: Sequence[CombinedResult]) -> str:
 
 def html_report(combined: Sequence[CombinedResult], sources: Mapping[str, str], no_mutants: str = NO_MUTANTS) -> str:
     score = mutation_score(entry.state for entry in combined)
+    without_assertions = assertion_note(combined)
     body = (
         [
             f"<p>{len(combined)} mutants: {_counts(combined)}</p>",
+            *([] if without_assertions is None else [f"<p>{escape(without_assertions)}</p>"]),
             *_files_table(combined),
             *_pattern_list(combined),
             *_survivor_list(combined),

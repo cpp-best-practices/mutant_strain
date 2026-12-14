@@ -2,12 +2,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mutant_strain.config import CONFIG_FILE, Config, load_config
+from mutant_strain.config import CONFIG_FILE, DEFAULT_ASSERTIONS, Config, load_config
 
 SETTINGS = """\
 exclude = ["tests/**", "third_party/**"]
 not_test_code = ["src/app/**"]
 arid = ["LOG_*", "spdlog::*"]
+assertions = ["assert", "*ASSERT*", "MY_VERIFY"]
 
 [safety_nets]
 asan = "error"
@@ -37,6 +38,7 @@ class LoadConfigTest(unittest.TestCase):
                 exclude=("tests/**", "third_party/**"),
                 not_test_code=("src/app/**",),
                 arid=("LOG_*", "spdlog::*"),
+                assertions=("assert", "*ASSERT*", "MY_VERIFY"),
                 safety_nets={"asan": "error", "auto_var_init": "warn"},
                 ignored_mutants=frozenset({"a1b2c3d4"}),
             ),
@@ -55,6 +57,17 @@ class LoadConfigTest(unittest.TestCase):
     def test_a_key_that_is_left_out_keeps_its_default(self) -> None:
         (self.root / "mutant_strain.toml").write_text('arid = ["LOG_*"]\n')
         self.assertEqual(load_config(self.root), Config(arid=("LOG_*",)))
+
+    def test_the_usual_assertion_macros_are_known_without_a_key(self) -> None:
+        self.assertEqual(Config().assertions, DEFAULT_ASSERTIONS)
+        (self.root / "mutant_strain.toml").write_text('arid = ["LOG_*"]\n')
+        self.assertEqual(load_config(self.root).assertions, DEFAULT_ASSERTIONS)
+
+    def test_the_assertions_key_replaces_the_patterns_and_may_leave_none(self) -> None:
+        (self.root / "mutant_strain.toml").write_text('assertions = ["MY_VERIFY"]\n')
+        self.assertEqual(load_config(self.root).assertions, ("MY_VERIFY",))
+        (self.root / "mutant_strain.toml").write_text("assertions = []\n")
+        self.assertEqual(load_config(self.root).assertions, ())
 
 
 class ExcludeTest(unittest.TestCase):

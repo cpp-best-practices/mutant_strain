@@ -10,7 +10,22 @@ from typing import Any
 from . import NAME
 
 CONFIG_FILE = f"{NAME}.toml"
-KNOWN_KEYS = frozenset({"exclude", "not_test_code", "not_vendored", "arid", "safety_nets", "ignore"})
+KNOWN_KEYS = frozenset({"exclude", "not_test_code", "not_vendored", "arid", "assertions", "safety_nets", "ignore"})
+# The names of the assertion macros in common use, as patterns. A mutant in a call of one of them loosens or
+# tightens the assertion, and a test that passes detects that only when the assertion then fails.
+DEFAULT_ASSERTIONS = (
+    "assert",
+    "Assert",
+    "*ASSERT*",
+    "CHECK",
+    "DCHECK",
+    "*_CHECK",
+    "*_DCHECK",
+    "Expects",
+    "Ensures",
+    "*_EXPECTS",
+    "*_ENSURES",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +36,7 @@ class Config:
     # Files that are the project's own although the name of their folder, such as `contrib`, says third-party code.
     not_vendored: tuple[str, ...] = ()
     arid: tuple[str, ...] = ()
+    assertions: tuple[str, ...] = DEFAULT_ASSERTIONS
     safety_nets: Mapping[str, str] = field(default_factory=dict)
     ignored_mutants: frozenset[str] = frozenset()
 
@@ -47,6 +63,7 @@ def _config_from_table(table: Mapping[str, Any]) -> Config:
         not_test_code=tuple(table.get("not_test_code", ())),
         not_vendored=tuple(table.get("not_vendored", ())),
         arid=tuple(table.get("arid", ())),
+        assertions=tuple(table.get("assertions", DEFAULT_ASSERTIONS)),
         safety_nets=dict(table.get("safety_nets", {})),
         ignored_mutants=frozenset(table.get("ignore", {}).get("mutants", ())),
     )

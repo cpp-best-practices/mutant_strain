@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import ModuleType
 
-from mutant_strain.config import KNOWN_KEYS
+from mutant_strain.config import DEFAULT_ASSERTIONS, KNOWN_KEYS
 from mutant_strain.results import SCORED_STATES, MutantState
 from mutant_strain.safety_nets import DEFAULT_LEVELS, SafetyNet
 
@@ -94,6 +94,12 @@ class ConfigurationTest(unittest.TestCase):
         assert example is not None
 
         self.assertEqual(set(tomllib.loads(example.group(1))), KNOWN_KEYS)
+
+    def test_the_assertion_patterns_it_lists_are_the_ones_used_without_the_key(self) -> None:
+        [paragraph] = [text for text in section("## Configuration").split("\n\n") if text.startswith("`assertions`")]
+        listed = paragraph.partition("these\npatterns are used: ")[2].partition(". The key replaces them")[0]
+
+        self.assertEqual(tuple(re.findall(r"`([^`]+)`", listed)), DEFAULT_ASSERTIONS)
 
 
 class WholeReadmeTest(unittest.TestCase):
