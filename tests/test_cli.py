@@ -145,8 +145,8 @@ class RunOptionsTest(unittest.TestCase):
             # Without `-j`, which the help of Python 3.12 and older follows with the N as well.
             "--jobs N run up to N of the tests covering a mutant at once; not with --strategy per-test",
             "--skip-killed with --strategy per-test, skip mutants an earlier test already killed",
-            "--order {cost,source} cost (the mutants with the cheapest tests and builds first) or source (by file "
-            "and offset)",
+            "--order {cost,source} cost (the cheapest mutants first: those that rebuild the fewest translation "
+            "units, then those with the fastest tests) or source (by file and offset)",
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, text)

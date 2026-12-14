@@ -349,7 +349,7 @@ mutant_strain run --safety-nets=warn
 | `--strategy {per-test,per-mutant}` | `per-mutant` | Per-mutant (build each mutant once and run the tests that cover it until one detects it) or per-test (build each mutant again for each test, which shows every test that detects it) |
 | `-j N`, `--jobs N` | `1` | Run up to N of the tests covering a mutant at once; not with --strategy per-test |
 | `--skip-killed` |  | With --strategy per-test, skip mutants an earlier test already killed; a test that was not given every mutant then has no score of its own |
-| `--order {cost,source}` | `cost` | Cost (the mutants with the cheapest tests and builds first) or source (by file and offset) |
+| `--order {cost,source}` | `cost` | Cost (the cheapest mutants first: those that rebuild the fewest translation units, then those with the fastest tests) or source (by file and offset) |
 | `--compile-time` |  | Also mutate constexpr and consteval code no test executes, in every file a test program is compiled from; a failed static_assert kills the mutant |
 | `--no-build-cache` |  | Forget mutants earlier runs at this commit found to break the build, and do not remember new ones |
 | `--engine {auto,cppcheck,tree-sitter,lexer}` | `auto` | Mutation engine: auto (tree-sitter when it is installed, the lexer otherwise), cppcheck, tree-sitter or lexer |
@@ -487,7 +487,9 @@ mutant was generated.
 
 - Tests must be deterministic.
 - Every mutant costs a build. A mutant in a header rebuilds every file that includes it, so the mutants of widely
-  included headers are slow.
+  included headers are slow. They run last, and the plan says what they cost before the first mutant is built, as in
+  `include/a.hpp: 46 mutants on 30 lines, each rebuilds 22 translation units`: a header to `exclude`, or to leave
+  for a run overnight.
 - Builds run one at a time. `-j` only runs the tests of one mutant in parallel.
 - Only the operators in [What is mutated](#what-is-mutated) are mutated: no bitwise or shift operators, no constants,
   no statements.

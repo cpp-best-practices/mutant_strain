@@ -66,7 +66,8 @@ def _add_scheduling_arguments(parser: argparse.ArgumentParser) -> None:
         type=Order,
         choices=list(Order),
         default=Order.COST,
-        help="cost (the mutants with the cheapest tests and builds first) or source (by file and offset)",
+        help="cost (the cheapest mutants first: those that rebuild the fewest translation units, then those with "
+        "the fastest tests) or source (by file and offset)",
     )
 
 

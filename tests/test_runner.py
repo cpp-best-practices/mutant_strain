@@ -30,6 +30,7 @@ from mutant_strain.ctest import RunResult, Scheduling
 from mutant_strain.safety_nets import Level, RelaxedSafetyNet, SafetyNet
 from mutant_strain.safety_nets import describe as describe_safety_net
 from mutant_strain.runner import (
+    BaselinedTest,
     CoveredMutant,
     CoveringTest,
     Outcome,
@@ -267,6 +268,112 @@ class EvaluateCoveredTest(unittest.TestCase):
         self.assertEqual(self.console.mutant_spared.call_args_list, [mock.call(["slow"])] * 2)
 
 
+class RunMutantsTest(unittest.TestCase):
+    """The per-mutant strategy: what it plans, what it tells the estimate, and each mutant in its place."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.baselined = [BaselinedTest("unit", 0.5, []), BaselinedTest("slow", 2.0, [])]
+        self.baseline_tests = self.runner.baseline_tests = mock.Mock(return_value=self.baselined)  # type: ignore[method-assign]
+        self.steps = mock.Mock()
+        for step in ("plan_covered_mutants", "start_estimate", "start_mutant", "rebuild_if_mutated"):
+            setattr(self.runner, step, getattr(self.steps, step))
+        self.summaries = self.runner.show_test_summaries = mock.Mock()  # type: ignore[method-assign]
+
+    def run_mutants(self, covered_mutants: list[CoveredMutant]) -> list[MutantResult]:
+        self.cover_mutants = self.runner.cover_mutants = mock.Mock(return_value=covered_mutants)  # type: ignore[method-assign]
+        results = [
+            MutantResult(entry.planned.mutant, "unit", state, None, "less(int, int)")
+            for entry, state in zip(covered_mutants, [MutantState.KILLED, MutantState.TIMEOUT] * len(covered_mutants))
+        ]
+        self.evaluate_covered = self.runner.evaluate_covered = mock.Mock(  # type: ignore[method-assign]
+            side_effect=lambda index, entry, events, progress: [results[index]]
+        )
+        self.runner.run_mutants(["unit", "slow"], mock.sentinel.events)
+        return results
+
+    def entry(self, mutant: Mutant, *durations: float, units: int = 1) -> CoveredMutant:
+        source = mock.Mock(text=f"the source of {mutant.file}")
+        tests = [CoveringTest(f"test{number}", duration, source) for number, duration in enumerate(durations)]
+        return CoveredMutant(PlannedMutant(source, Suppressions(), mutant), tests, units)
+
+    def test_the_mutants_that_the_baselined_tests_cover_are_planned_and_the_estimate_starts_with_them(self) -> None:
+        in_header = replace(MUTANT, file="include/a.hpp")
+        covered_mutants = [self.entry(MUTANT, 0.5, 2.0), self.entry(in_header, 2.0, units=7)]
+
+        self.run_mutants(covered_mutants)
+
+        self.baseline_tests.assert_called_once_with(["unit", "slow"], mock.sentinel.events)
+        self.cover_mutants.assert_called_once_with(self.baselined)
+        self.assertEqual(
+            self.steps.mock_calls[:3],
+            [
+                mock.call.plan_covered_mutants(covered_mutants),
+                mock.call.start_estimate([2.5, 2.0], ["src/a.cpp", "include/a.hpp"], [1, 7]),
+                mock.call.start_mutant(0, "the source of src/a.cpp", MUTANT),
+            ],
+        )
+
+    def test_each_mutant_is_started_evaluated_and_finished_under_its_place_and_then_the_sources_are_rebuilt(
+        self,
+    ) -> None:
+        in_header = replace(MUTANT, file="include/a.hpp")
+        covered_mutants = [self.entry(MUTANT, 0.5), self.entry(in_header, 2.0)]
+
+        results = self.run_mutants(covered_mutants)
+
+        self.assertEqual(
+            self.evaluate_covered.call_args_list,
+            [
+                mock.call(0, covered_mutants[0], mock.sentinel.events, "[1/2]"),
+                mock.call(1, covered_mutants[1], mock.sentinel.events, "[2/2]"),
+            ],
+        )
+        self.assertEqual(
+            self.steps.mock_calls[2:],
+            [
+                mock.call.start_mutant(0, "the source of src/a.cpp", MUTANT),
+                mock.call.start_mutant(1, "the source of include/a.hpp", in_header),
+                mock.call.rebuild_if_mutated(),
+            ],
+        )
+        self.assertEqual(
+            self.console.mutant_finished.call_args_list,
+            [mock.call(0, MutantState.KILLED), mock.call(1, MutantState.TIMEOUT)],
+        )
+        self.summaries.assert_called_once_with(["unit", "slow"], results)
+
+    def test_the_place_of_a_mutant_is_as_wide_as_that_of_the_last(self) -> None:
+        self.run_mutants([self.entry(replace(MUTANT, line=line), 0.5) for line in range(1, 11)])
+        places = [call.args[3] for call in self.evaluate_covered.call_args_list]
+        self.assertEqual((places[0], places[-1]), ("[ 1/10]", "[10/10]"))
+
+
+class EstimateTest(unittest.TestCase):
+    """What the runner tells the estimate of the time that is left."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.runner.build_times = BuildTimes(jobs=2)
+
+    def test_the_time_of_a_build_is_kept_for_its_file_with_its_translation_units_and_for_the_mutant(self) -> None:
+        self.runner.mutant_build_seconds = 1.0
+        self.runner.observe_build("include/a.hpp", 8.0, 3)
+        self.runner.observe_build("src/b.cpp", 1.0, 1)
+        # Three translation units, two at a time, are a load of two: a load of one takes 4s.
+        self.assertEqual(self.runner.build_times.estimate("include/a.hpp", 1), 4.0)
+        self.assertEqual(self.runner.build_times.estimate("src/b.cpp", 1), 1.0)
+        self.assertEqual(self.runner.mutant_build_seconds, 10.0)
+
+    def test_an_estimate_starts_with_the_tests_the_files_and_the_translation_units_of_the_mutants(self) -> None:
+        self.runner.start_estimate([0.5, 2.0], ["src/a.cpp", "include/a.hpp"], [1, 3])
+        eta = self.runner.eta
+        assert eta is not None
+        self.assertEqual((eta.test_seconds, eta.files, eta.loads), ([0.5, 2.0], ["src/a.cpp", "include/a.hpp"], [1, 2]))
+        self.assertIs(eta.build_times, self.runner.build_times)
+
+
 class RunTestTest(unittest.TestCase):
     """What the per-test strategy records and shows of each mutant of a test, the ones it skips among them."""
 
@@ -333,37 +440,75 @@ class PlanTest(unittest.TestCase):
         self.fast = replace(MUTANT, file="src/b.cpp")
 
     def planned(self, mutant: Mutant) -> PlannedMutant:
-        return PlannedMutant(mock.sentinel.source, Suppressions(), mutant)
+        return PlannedMutant(mock.Mock(path=Path("/project") / mutant.file), Suppressions(), mutant)
+
+    def plan_test(self, order: Order, units: dict[str, int]) -> list[PlannedMutant]:
+        """Plans the test `unit`, whose target is `unit_tests`, on a mutant of b.cpp and then one of a.cpp."""
+        self.runner.options = RunOptions(order=order)
+        self.runner.coverage_of = lambda test: {}  # type: ignore[method-assign]
+        self.runner.source_files = lambda test, coverage: mock.sentinel.sources  # type: ignore[method-assign]
+        self.runner.targets_for = lambda tests: [f"{test}_tests" for test in tests]  # type: ignore[method-assign]
+        self.runner.units_rebuilt = lambda path, targets: units[f"{path.name} of {targets}"]  # type: ignore[method-assign]
+        self.plan_mutants = self.runner.plan_mutants = mock.Mock(  # type: ignore[method-assign]
+            return_value=[self.planned(self.fast), self.planned(self.slow)]
+        )
+        self.start_estimate = self.runner.start_estimate = mock.Mock()  # type: ignore[method-assign]
+        return self.runner.plan_test("unit", 0.5)
 
     def test_the_mutants_are_planned_in_the_order_that_was_asked_for(self) -> None:
-        self.runner.options = RunOptions(order=Order.SOURCE)
         self.runner.build_times = BuildTimes()
         self.runner.build_times.observe("src/a.cpp", 5.0)
         self.runner.build_times.observe("src/b.cpp", 1.0)
-        self.runner.coverage_of = lambda test: {}  # type: ignore[method-assign]
-        self.runner.source_files = lambda test, coverage: []  # type: ignore[method-assign]
-        self.runner.plan_mutants = lambda sources: [self.planned(self.fast), self.planned(self.slow)]  # type: ignore[method-assign]
-        start_estimate = self.runner.start_estimate = mock.Mock()  # type: ignore[method-assign]
 
-        planned = self.runner.plan_test("unit", 0.5)
+        planned = self.plan_test(Order.SOURCE, {"a.cpp of ['unit_tests']": 1, "b.cpp of ['unit_tests']": 1})
 
         # By cost the mutant of the file that builds fastest would come first.
         self.assertEqual([entry.mutant for entry in planned], [self.slow, self.fast])
         self.console.plan.assert_called_once_with([self.slow, self.fast])
-        start_estimate.assert_called_once_with([0.5, 0.5], ["src/a.cpp", "src/b.cpp"])
+        self.plan_mutants.assert_called_once_with(mock.sentinel.sources, ["unit_tests"])
+        self.start_estimate.assert_called_once_with([0.5, 0.5], ["src/a.cpp", "src/b.cpp"], [1, 1])
+
+    def test_by_cost_the_mutants_that_rebuild_the_fewest_translation_units_of_the_target_of_the_test_come_first(
+        self,
+    ) -> None:
+        self.runner.build_times = BuildTimes(jobs=4)
+
+        planned = self.plan_test(Order.COST, {"a.cpp of ['unit_tests']": 1, "b.cpp of ['unit_tests']": 7})
+
+        self.assertEqual([entry.mutant for entry in planned], [self.slow, self.fast])
+        self.start_estimate.assert_called_once_with([0.5, 0.5], ["src/a.cpp", "src/b.cpp"], [1, 7])
+
+    def test_by_cost_the_mutants_of_the_file_that_builds_fastest_come_first_once_builds_are_timed(self) -> None:
+        self.runner.build_times = BuildTimes()
+        self.runner.build_times.observe("src/a.cpp", 5.0)
+        self.runner.build_times.observe("src/b.cpp", 1.0)
+
+        planned = self.plan_test(Order.COST, {"a.cpp of ['unit_tests']": 1, "b.cpp of ['unit_tests']": 1})
+
+        self.assertEqual([entry.mutant for entry in planned], [self.fast, self.slow])
 
     def test_a_test_with_nothing_to_mutate_gets_a_note_that_says_so(self) -> None:
-        self.assertEqual(self.runner.plan_mutants([]), [])
+        self.assertEqual(self.runner.plan_mutants([], ["unit_tests"]), [])
         self.console.note.assert_called_once_with("no mutants on the lines this test executes")
 
-    def test_a_test_with_mutants_gets_a_note_of_each_file_and_no_other(self) -> None:
-        source = mock.Mock()
+    def source(self) -> mock.Mock:
+        source = mock.Mock(path=Path("/project/src/a.cpp"), relative="src/a.cpp")
         source.text = "bool less(int a, int b) { return a < b; }\n"
-        source.relative = "src/a.cpp"
         source.coverage.executed_lines.return_value = [1]
         self.runner.mutants_for = lambda source: [MUTANT]  # type: ignore[method-assign]
-        self.assertEqual([entry.mutant for entry in self.runner.plan_mutants([source])], [MUTANT])
+        return source
+
+    def test_a_test_with_mutants_gets_a_note_of_each_file_and_no_other(self) -> None:
+        self.runner.units_rebuilt = mock.Mock(return_value=1)  # type: ignore[method-assign]
+        source = self.source()
+        self.assertEqual([entry.mutant for entry in self.runner.plan_mutants([source], ["unit_tests"])], [MUTANT])
         self.console.note.assert_called_once_with("src/a.cpp: 1 mutant on 1 line")
+        self.runner.units_rebuilt.assert_called_once_with(Path("/project/src/a.cpp"), ["unit_tests"])
+
+    def test_the_note_of_a_file_says_how_many_translation_units_each_of_its_mutants_rebuilds(self) -> None:
+        self.runner.units_rebuilt = mock.Mock(return_value=12)  # type: ignore[method-assign]
+        self.runner.plan_mutants([self.source()], ["unit_tests"])
+        self.console.note.assert_called_once_with("src/a.cpp: 1 mutant on 1 line, each rebuilds 12 translation units")
 
     def test_a_mutant_that_the_configuration_names_is_ignored_and_says_where(self) -> None:
         self.runner.config = Config(ignored_mutants=frozenset({MUTANT.id}))
@@ -530,6 +675,66 @@ class EngineOfTheRunTest(unittest.TestCase):
         self.console.step.assert_not_called()
 
 
+class CoverMutantsTest(unittest.TestCase):
+    """The per-mutant plan: each mutant once, with the tests that execute its line and what its build compiles."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.runner.config = Config()
+        self.runner.options = RunOptions(order=Order.SOURCE)
+        self.runner.build_times = BuildTimes(jobs=4)
+        text = "bool less(int a, int b) { return a < b; }\n"
+        self.source = SourceFile(Path("/project/src/a.cpp"), "src/a.cpp", text, mock.sentinel.coverage)
+        self.header = SourceFile(Path("/project/include/a.hpp"), "include/a.hpp", text, mock.sentinel.coverage)
+        self.in_header = replace(MUTANT, file="include/a.hpp")
+        mutants = {"src/a.cpp": [MUTANT], "include/a.hpp": [self.in_header]}
+        self.runner.mutants_for = lambda source: mutants[source.relative]  # type: ignore[method-assign]
+        self.runner.targets_for = lambda tests: [f"{test}_program" for test in tests]  # type: ignore[method-assign]
+        self.units_rebuilt = self.runner.units_rebuilt = mock.Mock(  # type: ignore[method-assign]
+            side_effect=lambda path, targets: len(targets) * (9 if path.suffix == ".hpp" else 1)
+        )
+        self.tests = [
+            BaselinedTest("slow", 2.0, [self.source, self.header]),
+            BaselinedTest("quick", 0.5, [self.source]),
+            BaselinedTest("as_quick", 0.5, [self.source]),
+        ]
+
+    def cover(self) -> list[tuple[Mutant, list[tuple[str, float]], int]]:
+        return [
+            (entry.planned.mutant, [(test.name, test.duration) for test in entry.tests], entry.units)
+            for entry in self.runner.cover_mutants(self.tests)
+        ]
+
+    def test_each_mutant_comes_once_with_the_tests_that_cover_it_the_fastest_first_and_then_by_name(self) -> None:
+        self.assertEqual(
+            self.cover(),
+            [
+                (self.in_header, [("slow", 2.0)], 9),
+                (MUTANT, [("as_quick", 0.5), ("quick", 0.5), ("slow", 2.0)], 3),
+            ],
+        )
+
+    def test_a_mutant_rebuilds_the_translation_units_of_its_file_in_the_targets_of_its_tests(self) -> None:
+        self.cover()
+        self.assertEqual(
+            self.units_rebuilt.call_args_list,
+            [
+                mock.call(Path("/project/src/a.cpp"), ["as_quick_program", "quick_program", "slow_program"]),
+                mock.call(Path("/project/include/a.hpp"), ["slow_program"]),
+            ],
+        )
+
+    def test_each_test_reads_the_source_it_covers_and_a_mutant_is_planned_with_its_suppressions(self) -> None:
+        [in_header, in_source] = self.runner.cover_mutants(self.tests)
+        self.assertEqual((in_header.planned.source, in_source.planned.source), (self.header, self.source))
+        self.assertEqual({test.source for test in in_source.tests}, {self.source})
+        self.assertEqual(in_source.planned.suppressed, Suppressions())
+
+    def test_by_cost_the_mutant_that_rebuilds_the_fewest_translation_units_comes_first(self) -> None:
+        self.runner.options = RunOptions(order=Order.COST)
+        self.assertEqual([mutant for mutant, _, _ in self.cover()], [MUTANT, self.in_header])
+
+
 class PlanCoveredMutantsTest(unittest.TestCase):
     """What a per-mutant run says of its mutants before the first is built."""
 
@@ -548,6 +753,27 @@ class PlanCoveredMutantsTest(unittest.TestCase):
         )
         self.bundled.assert_called_once_with(mutants)
         self.console.plan.assert_called_once_with(mutants)
+
+    def test_a_file_whose_mutants_rebuild_more_than_one_translation_unit_says_how_many(self) -> None:
+        header = replace(MUTANT, file="include/a.hpp")
+        widely, narrowly = replace(MUTANT, file="include/b.hpp"), replace(MUTANT, file="include/b.hpp", line=9)
+        self.runner.plan_covered_mutants(
+            [
+                covered(MUTANT, 1.0, units=1),
+                covered(header, 1.0, units=22),
+                covered(replace(header, line=4), 1.0, units=22),
+                covered(widely, 1.0, units=9),
+                covered(narrowly, 1.0, units=2),
+            ]
+        )
+        self.assertEqual(
+            self.console.note.call_args_list,
+            [
+                mock.call("src/a.cpp: 1 mutant on 1 line"),
+                mock.call("include/a.hpp: 2 mutants on 2 lines, each rebuilds 22 translation units"),
+                mock.call("include/b.hpp: 2 mutants on 2 lines, each rebuilds up to 9 translation units"),
+            ],
+        )
 
     def test_the_plan_is_that_of_all_tests_and_not_of_the_last_one_baselined(self) -> None:
         self.runner.plan_covered_mutants([covered(MUTANT, 1.0)])
@@ -612,7 +838,8 @@ class BuildMutantTest(unittest.TestCase):
         self.runner.console = mock.Mock()
         self.failures = self.runner.build_failures = mock.Mock()
         self.observe_build = self.runner.observe_build = mock.Mock()  # type: ignore[method-assign]
-        self.planned = PlannedMutant(mock.sentinel.source, Suppressions(), MUTANT)
+        self.units_rebuilt = self.runner.units_rebuilt = mock.Mock(return_value=3)  # type: ignore[method-assign]
+        self.planned = PlannedMutant(mock.Mock(path=Path("/project/src/a.cpp")), Suppressions(), MUTANT)
 
     def build(self, failure: tuple[str, str] | None) -> Outcome | None:
         self.build_failure = self.runner.build_failure = mock.Mock(return_value=failure)  # type: ignore[method-assign]
@@ -623,9 +850,10 @@ class BuildMutantTest(unittest.TestCase):
         [[planned, targets, label, environ]] = [call.args for call in self.build_failure.call_args_list]
         self.assertEqual((planned, targets, label), (self.planned, ["unit_tests"], "the label"))
         self.assertEqual(environ.keys(), {"GCOV_PREFIX", "GCOV_PREFIX_STRIP"})
-        [[file, seconds]] = [call.args for call in self.observe_build.call_args_list]
-        self.assertEqual(file, "src/a.cpp")
+        [[file, seconds, units]] = [call.args for call in self.observe_build.call_args_list]
+        self.assertEqual((file, units), ("src/a.cpp", 3))
         self.assertTrue(0 <= seconds < 60, seconds)
+        self.units_rebuilt.assert_called_once_with(Path("/project/src/a.cpp"), ["unit_tests"])
 
     def test_the_folder_its_build_writes_coverage_data_to_says_whose_it_is_and_is_gone_after_the_build(self) -> None:
         self.build(None)
@@ -866,6 +1094,7 @@ class BuildRunsCodeTest(unittest.TestCase):
         self.runner.other_programs = OtherPrograms({"checks": Target("checks", frozenset(), objects, is_linked=True)})
         self.runner.build_failures = mock.Mock()
         self.runner.observe_build = mock.Mock()  # type: ignore[method-assign]
+        self.runner.units_rebuilt = mock.Mock(return_value=1)  # type: ignore[method-assign]
 
         def a_build_that_runs_checks(*arguments: object) -> tuple[str, str]:
             environ = arguments[-1]
@@ -876,7 +1105,7 @@ class BuildRunsCodeTest(unittest.TestCase):
             return "build failed", "ninja: build stopped: subcommand failed.\n"
 
         self.runner.build_failure = mock.Mock(side_effect=a_build_that_runs_checks)  # type: ignore[method-assign]
-        planned = PlannedMutant(mock.sentinel.source, Suppressions(), MUTANT)
+        planned = PlannedMutant(mock.Mock(path=Path("/project/src/a.cpp")), Suppressions(), MUTANT)
         self.assertEqual(
             self.runner.build_mutant(planned, ["unit_tests"], "the label"),
             Outcome(MutantState.KILLED, detail="the build failed when it ran checks"),
@@ -891,16 +1120,60 @@ class BuildRunsCodeTest(unittest.TestCase):
         )
 
 
-def covered(mutant: Mutant, *durations: float) -> CoveredMutant:
+def covered(mutant: Mutant, *durations: float, units: int = 1) -> CoveredMutant:
     source = mock.sentinel.source
     return CoveredMutant(
         PlannedMutant(source, Suppressions(), mutant),
         [CoveringTest(f"test{number}", duration, source) for number, duration in enumerate(durations)],
+        units,
     )
 
 
 def program(name: str, *dependencies: str) -> Target:
     return Target(name, frozenset(), Path("/build/CMakeFiles") / f"{name}.dir", frozenset(dependencies), is_linked=True)
+
+
+class UnitsRebuiltTest(unittest.TestCase):
+    """How many translation units a mutant compiles again: those of the targets that are built for its tests."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.header, self.source = Path("/project/include/a.hpp"), Path("/project/src/a.cpp")
+        # `headers` compiles nothing, as an interface library does.
+        library = program("library", "headers")
+        targets = [program("headers"), library, program("unit_tests", "library"), program("other_tests", "library")]
+        self.runner.other_programs = OtherPrograms({target.name: target for target in targets})
+        self.runner.units = {
+            "library": Counter({self.header: 2, self.source: 1}),
+            "unit_tests": Counter({self.header: 3}),
+            "other_tests": Counter({self.header: 4}),
+        }
+        self.runner.units_built_for = {}
+
+    def test_the_units_of_a_target_and_of_what_it_is_built_from_count(self) -> None:
+        self.assertEqual(self.runner.units_rebuilt(self.header, ["unit_tests"]), 5)
+        self.assertEqual(self.runner.units_rebuilt(self.source, ["unit_tests"]), 1)
+
+    def test_a_target_that_two_targets_are_built_from_counts_once(self) -> None:
+        self.assertEqual(self.runner.units_rebuilt(self.header, ["unit_tests", "other_tests"]), 9)
+
+    def test_each_set_of_targets_has_its_own_units(self) -> None:
+        self.assertEqual(self.runner.units_rebuilt(self.header, ["unit_tests"]), 5)
+        self.assertEqual(self.runner.units_rebuilt(self.header, ["other_tests"]), 6)
+
+    def test_without_a_target_everything_is_built(self) -> None:
+        self.assertEqual(self.runner.units_rebuilt(self.header, []), 9)
+
+    def test_a_file_that_the_build_recorded_nothing_about_is_in_no_unit(self) -> None:
+        self.assertEqual(self.runner.units_rebuilt(Path("/project/include/unknown.hpp"), ["unit_tests"]), 0)
+
+    def test_a_target_that_the_build_does_not_describe_has_no_units(self) -> None:
+        self.assertEqual(self.runner.units_rebuilt(self.header, ["unit_tests", "undescribed"]), 5)
+
+    def test_the_units_of_a_set_of_targets_are_added_up_once(self) -> None:
+        self.runner.units_rebuilt(self.header, ["unit_tests"])
+        self.runner.units = {}
+        self.assertEqual(self.runner.units_rebuilt(self.header, ["unit_tests"]), 5)
 
 
 class OtherProgramsOfATestTest(unittest.TestCase):
@@ -1105,6 +1378,8 @@ class NewRunnerTest(unittest.TestCase):
             "test_targets": {},
             "test_headers": frozenset(),
             "compiled_files": {},
+            "units": {},
+            "units_built_for": {},
             "compile_time_files": {},
             "set_aside": set(),
             "build_is_mutated": False,
@@ -1247,8 +1522,33 @@ class PrepareTest(unittest.TestCase):
         self.runner.checked = True
         self.check = self.runner.check = mock.Mock()  # type: ignore[method-assign]
         self.build = self.runner.build = mock.Mock(return_value=True)  # type: ignore[method-assign]
-        for step in ("find_test_targets", "find_compiled_files", "find_test_headers", "load_build_cache"):
+        for step in ("find_test_targets", "find_test_headers", "load_build_cache"):
             setattr(self.runner, step, mock.Mock())
+        self.header, self.source = Path("/project/include/a.hpp"), Path("/project/src/a.cpp")
+        self.runner.find_compiled_files = mock.Mock(  # type: ignore[method-assign]
+            return_value={"unit_tests": Counter({self.header: 2, self.source: 1}), "interface": Counter()}
+        )
+
+    def test_what_each_target_is_compiled_from_is_kept_and_into_how_many_of_its_translation_units(self) -> None:
+        self.runner.prepare()
+        self.assertEqual(self.runner.units, {"unit_tests": {self.header: 2, self.source: 1}, "interface": {}})
+        self.assertEqual(
+            self.runner.compiled_files,
+            {"unit_tests": frozenset({self.header, self.source}), "interface": frozenset()},
+        )
+
+    def test_what_each_target_is_compiled_from_is_read_from_what_the_build_recorded(self) -> None:
+        del self.runner.find_compiled_files
+        self.runner.other_programs = OtherPrograms({"unit_tests": program("unit_tests")})
+        compiled = {Path("/build/CMakeFiles/unit_tests.dir/src/a.cpp.o"): frozenset({self.source, self.header})}
+        with (
+            mock.patch("mutant_strain.runner.read_cmake_cache", return_value=mock.sentinel.cache) as read,
+            mock.patch("mutant_strain.runner.compiled_from", return_value=compiled) as compiled_from,
+        ):
+            units = self.runner.find_compiled_files()
+        read.assert_called_once_with(Path("/build"))
+        compiled_from.assert_called_once_with(Path("/build"), mock.sentinel.cache)
+        self.assertEqual(units, {"unit_tests": {self.source: 1, self.header: 1}})
 
     def test_a_run_that_was_not_checked_is_checked_first(self) -> None:
         self.runner.checked = False
@@ -1281,6 +1581,24 @@ class PrepareTest(unittest.TestCase):
         self.assertEqual(self.console.step.call_args.args, ("--since main: 3 changed lines in 2 files",))
 
 
+class BuildTimesOfARunTest(unittest.TestCase):
+    """What a run knows of the times of its builds before the first of them."""
+
+    def build_times(self, processors: int | None) -> BuildTimes:
+        runner = object.__new__(Runner)
+        with mock.patch("mutant_strain.runner.os.cpu_count", return_value=processors):
+            runner.know_nothing_of_the_build()
+        return runner.build_times
+
+    def test_a_build_is_taken_to_compile_a_translation_unit_on_each_processor_at_once(self) -> None:
+        times = self.build_times(processors=6)
+        self.assertEqual(times.jobs, 6)
+        self.assertEqual(times.estimate("src/a.cpp"), 0.0)
+
+    def test_a_system_that_does_not_tell_its_processors_is_taken_to_have_one(self) -> None:
+        self.assertEqual(self.build_times(processors=None).jobs, 1)
+
+
 class GeneratorCheckTest(unittest.TestCase):
     """What a run takes from the generator of the build folder: a warning, a parallel level, and how to read times."""
 
@@ -1290,11 +1608,11 @@ class GeneratorCheckTest(unittest.TestCase):
         self.runner.build_dir = Path("/build")
         self.runner.build_clock = BuildClock(Path("/build/mutant_strain-journal/built"))
 
-    def check(self, cache: dict[str, str], stamp: object = whole_seconds) -> None:
+    def check(self, cache: dict[str, str], stamp: object = whole_seconds, processors: int | None = 6) -> None:
         with (
             mock.patch("mutant_strain.runner.read_cmake_cache", return_value=cache) as read,
             mock.patch("mutant_strain.runner.stamp_for", return_value=stamp) as stamp_for,
-            mock.patch("mutant_strain.runner.os.cpu_count", return_value=6),
+            mock.patch("mutant_strain.runner.os.cpu_count", return_value=processors),
             mock.patch.dict(os.environ, {}, clear=True),
         ):
             self.runner.check_generator()
@@ -1668,6 +1986,20 @@ class OrderTest(unittest.TestCase):
         builds.observe("src/b.cpp", 1.0)
         ordered = order_mutants(self.planned, Order.COST, builds)
         self.assertEqual(ordered, [self.other, self.leaf, self.central])
+
+    def test_before_any_build_is_timed_the_mutants_that_rebuild_the_most_translation_units_come_last(self) -> None:
+        # In path order `include/` would come first: the header that every translation unit includes.
+        header = covered(Mutant("include/a.hpp", 1, 5, 4, "aor", "+", "-"), 0.1, units=20)
+        ordered = order_mutants([header, *self.planned], Order.COST, BuildTimes(jobs=4))
+        self.assertEqual(ordered, [self.leaf, self.other, self.central, header])
+
+    def test_a_timed_build_of_a_header_tells_what_the_translation_units_of_the_others_cost(self) -> None:
+        header = covered(Mutant("include/a.hpp", 1, 5, 4, "aor", "+", "-"), 0.1, units=3)
+        builds = BuildTimes()
+        builds.observe("src/b.cpp", 2.0)
+        # The header builds in 6s and its test takes 0.1s; the slowest mutant of a.cpp builds in 2s and tests 11.5s.
+        ordered = order_mutants([header, *self.planned], Order.COST, builds)
+        self.assertEqual(ordered, [self.leaf, self.other, header, self.central])
 
     def test_source_order_keeps_file_and_offset_order(self) -> None:
         ordered = order_mutants([self.other, self.leaf, self.central], Order.SOURCE, BuildTimes())
