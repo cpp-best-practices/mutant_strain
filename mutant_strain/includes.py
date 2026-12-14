@@ -6,6 +6,7 @@ in a file beside each object file. Nothing is compiled or preprocessed to find i
 
 import re
 import subprocess
+from collections import Counter
 from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 
@@ -81,10 +82,13 @@ def compiled_from(build_dir: Path, cache: Mapping[str, str]) -> dict[Path, froze
     return _from_depfiles(build_dir)
 
 
-def files_by_target(targets: Iterable[Target], compiled: Mapping[Path, frozenset[Path]]) -> dict[str, frozenset[Path]]:
-    """For each target, every file that one of its object files was compiled from."""
+def units_by_target(targets: Iterable[Target], compiled: Mapping[Path, frozenset[Path]]) -> dict[str, Counter[Path]]:
+    """For each target, every file that one of its object files was compiled from, and how many of them were.
+
+    That many translation units a change to the file compiles again when the target is built.
+    """
     return {
-        target.name: frozenset(
+        target.name: Counter(
             file
             for compiled_object, files in compiled.items()
             if target.objects in compiled_object.parents

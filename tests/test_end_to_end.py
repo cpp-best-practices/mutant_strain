@@ -201,6 +201,14 @@ int main()
   return all(true, true, true) ? 0 : 1;
 }
 """
+# A header that the library and its tests include: a mutant of it compiles a translation unit of each again.
+HEADER_OF_TWO_TRANSLATION_UNITS = """#ifndef HALF_HPP
+#define HALF_HPP
+
+inline int half(int value) { return value / 2; }
+
+#endif
+"""
 # What a library that works at compile time is made of: no test executes a line of it, so no coverage data names it.
 HEADER_ONLY_EVALUATED_AT_COMPILE_TIME = """#ifndef TWICE_HPP
 #define TWICE_HPP
@@ -1147,6 +1155,24 @@ class EndToEndTest(unittest.TestCase):
                 self.assertEqual(
                     (self.root / "include" / "twice.hpp").read_text(), HEADER_ONLY_EVALUATED_AT_COMPILE_TIME
                 )
+
+    def test_the_mutant_of_a_header_says_what_it_rebuilds_and_comes_after_those_of_the_sources(self) -> None:
+        (self.root / "include" / "half.hpp").write_text(HEADER_OF_TWO_TRANSLATION_UNITS)
+        for name in ("src/sample.cpp", "tests/sample_tests.cpp"):
+            source = self.root / name
+            source.write_text('#include "half.hpp"\n' + source.read_text())
+        tests = self.root / "tests" / "sample_tests.cpp"
+        tests.write_text(tests.read_text().replace("  return 0;\n", "  if (half(4) != 2) { return 1; }\n  return 0;\n"))
+        configure_project(self.root, self.build_dir)
+
+        exit_code, stdout, stderr = self.run_sample_tests("lexer")
+
+        self.assertEqual(exit_code, 0, stdout + stderr)
+        self.assertIn("· include/half.hpp: 1 mutant on 1 line, each rebuilds 2 translation units\n", stdout)
+        self.assertRegex(stdout, r"· src/sample\.cpp: \d+ mutants on \d+ lines\n")
+        # By its path the header would be the first: `include/` sorts before `src/`.
+        *of_sources, last = re.findall(r"(?m)^ +\[\d+/\d+\] \w+ +(\S+?):", stdout)
+        self.assertEqual((set(of_sources), last), ({"src/sample.cpp"}, "include/half.hpp"))
 
     def test_a_source_folder_that_is_no_git_repository_is_refused_with_what_to_do(self) -> None:
         run_checked("cmake", "-S", self.root, "-B", self.build_dir, cwd=self.root)

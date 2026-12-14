@@ -7,7 +7,7 @@ import shlex
 import tempfile
 import time
 from collections import Counter
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -45,7 +45,7 @@ from .compile_time import (
 from .config import CONFIG_FILE, Config, load_config
 from .console import ALL_TESTS, BOLD, DIM, RED, STATE_STYLES, YELLOW, UiMode, create_console, plural, score_style
 from .diagnostics import is_rejected_by_the_toolchain, rejecting_warnings
-from .includes import compiled_from, files_by_target, headers_of_test_programs
+from .includes import compiled_from, headers_of_test_programs, units_by_target
 from .coverage import FileCoverage, GcovCoverage, data_files_below, written_below
 from .estimate import BuildTimes, Eta, Order, format_eta
 from .journal import Journal
@@ -223,15 +223,17 @@ class CoveringTest:
 class CoveredMutant:
     planned: PlannedMutant
     tests: list[CoveringTest] = field(default_factory=list)
+    # How many translation units its build compiles again.
+    units: int = 1
 
 
 def by_source(entry: PlannedMutant) -> tuple[str, int]:
     return entry.mutant.file, entry.mutant.offset
 
 
-def mutant_cost(entry: CoveredMutant, build_times: BuildTimes) -> float:
+def mutant_cost(entry: CoveredMutant, build_times: BuildTimes) -> tuple[float, ...]:
     """At most what evaluating `entry` takes: building it, then running every test that covers it."""
-    return build_times.estimate(entry.planned.mutant.file) + sum(test.duration for test in entry.tests)
+    return build_times.cost(entry.planned.mutant.file, entry.units, sum(test.duration for test in entry.tests))
 
 
 def order_mutants(covered: Sequence[CoveredMutant], order: Order, build_times: BuildTimes) -> list[CoveredMutant]:
@@ -242,12 +244,30 @@ def order_mutants(covered: Sequence[CoveredMutant], order: Order, build_times: B
     return sorted(ordered, key=lambda entry: mutant_cost(entry, build_times))
 
 
-def order_planned(planned: Sequence[PlannedMutant], order: Order, build_times: BuildTimes) -> list[PlannedMutant]:
-    """The per-test order: every mutant runs the same test, so the cheapest are those of the fastest files to build."""
+def order_planned(
+    planned: Sequence[PlannedMutant], order: Order, build_times: BuildTimes, units: Callable[[PlannedMutant], int]
+) -> list[PlannedMutant]:
+    """The per-test order: every mutant runs the same test, so the cheapest are those that build fastest.
+
+    `units` gives the translation units that the build of a mutant compiles again.
+    """
     ordered = sorted(planned, key=by_source)
     if order is Order.SOURCE:
         return ordered
-    return sorted(ordered, key=lambda entry: build_times.estimate(entry.mutant.file))
+    return sorted(ordered, key=lambda entry: build_times.build_cost(entry.mutant.file, units(entry)))
+
+
+def mutants_note(file: str, mutants: Sequence[Mutant], units: Collection[int]) -> str:
+    """`src/a.cpp: 3 mutants on 2 lines`, and what each of them rebuilds when that is more than one translation unit.
+
+    `units` holds how many translation units the build of each mutant compiles again.
+    """
+    lines = {mutant.line for mutant in mutants}
+    note = f"{file}: {plural(len(mutants), 'mutant')} on {plural(len(lines), 'line')}"
+    most = max(units)
+    if most <= 1:
+        return note
+    return f"{note}, each rebuilds {'' if min(units) == most else 'up to '}{most} translation units"
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,11 +327,17 @@ class Runner:
         self.test_targets: dict[str, Target] = {}
         self.test_headers: frozenset[Path] = frozenset()
         self.compiled_files: dict[str, frozenset[Path]] = {}
+        # For each target, how many of its translation units each file is compiled into, and the same added up for
+        # each set of targets that a mutant was built with.
+        self.units: dict[str, Counter[Path]] = {}
+        self.units_built_for: dict[tuple[str, ...], Counter[Path]] = {}
         # The files with `constexpr` functions among those no test executes a line of; None for a file without.
         self.compile_time_files: dict[Path, SourceFile | None] = {}
         self.other_programs = OtherPrograms()
         self.build_jobs: int | None = None
-        self.build_times = BuildTimes()
+        # A build compiles about as many translation units at once as there are processors, also when it is Ninja's
+        # to decide how many.
+        self.build_times = BuildTimes(os.cpu_count() or 1)
 
     def know_nothing_yet(self) -> None:
         """What a run finds out as it goes, from the checks before the first mutant to the results of the last."""
@@ -412,7 +438,8 @@ class Runner:
             f"`cmake --build {self.build_dir}` fails before any mutation",
         )
         self.test_targets = self.find_test_targets()
-        self.compiled_files = self.find_compiled_files()
+        self.units = self.find_compiled_files()
+        self.compiled_files = {name: frozenset(units) for name, units in self.units.items()}
         self.test_headers = self.find_test_headers()
         self.load_build_cache()
         if self.options.since is not None:
@@ -460,10 +487,22 @@ class Runner:
             if executable in artifacts
         }
 
-    def find_compiled_files(self) -> dict[str, frozenset[Path]]:
-        """What each target was compiled from, as the build, now up to date, recorded it."""
+    def find_compiled_files(self) -> dict[str, Counter[Path]]:
+        """What each target was compiled from, as the build, now up to date, recorded it, and into how many of its
+        translation units."""
         compiled = compiled_from(self.build_dir, read_cmake_cache(self.build_dir))
-        return files_by_target(self.other_programs.targets.values(), compiled)
+        return units_by_target(self.other_programs.targets.values(), compiled)
+
+    def units_rebuilt(self, path: Path, targets: Sequence[str]) -> int:
+        """How many translation units a mutant of `path` compiles again when `targets` are built, or everything
+        when there are none: those of the targets and of what they are built from."""
+        key = tuple(targets)
+        if key not in self.units_built_for:
+            known = self.other_programs.targets
+            built = [built_with(known[name], known) for name in targets if name in known]
+            names = set().union(*built) if targets else set(self.units)
+            self.units_built_for[key] = sum((self.units.get(name, Counter()) for name in names), Counter())
+        return self.units_built_for[key][path]
 
     def find_test_headers(self) -> frozenset[Path]:
         """The headers that are code of the test programs."""
@@ -641,7 +680,8 @@ class Runner:
             for line in sorted(candidates - self.runtime_lines.get(file, set()))
         ]
 
-    def plan_mutants(self, sources: Sequence[SourceFile]) -> list[PlannedMutant]:
+    def plan_mutants(self, sources: Sequence[SourceFile], targets: Sequence[str]) -> list[PlannedMutant]:
+        """The mutants of `sources` for a test whose `targets` are built for each of them."""
         executed = sum(len(source.coverage.executed_lines()) for source in sources)
         covered = sum(1 for source in sources if source.coverage.lines)
         self.console.step(f"coverage: {plural(executed, 'executed line')} in {plural(covered, 'project file')}")
@@ -649,8 +689,7 @@ class Runner:
         for source in sources:
             suppressed = suppressions(source.text, self.config.arid)
             mutants = self.mutants_for(source)
-            lines = {mutant.line for mutant in mutants}
-            self.console.note(f"{source.relative}: {plural(len(mutants), 'mutant')} on {plural(len(lines), 'line')}")
+            self.console.note(mutants_note(source.relative, mutants, [self.units_rebuilt(source.path, targets)]))
             planned += [PlannedMutant(source, suppressed, mutant) for mutant in mutants]
         if not planned:
             self.console.note("no mutants on the lines this test executes")
@@ -715,7 +754,9 @@ class Runner:
         with tempfile.TemporaryDirectory(prefix=f"{NAME}-build-") as aside:
             failure = self.build_failure(planned, targets, label, written_below(Path(aside)))
             written = data_files_below(Path(aside).resolve())
-        self.observe_build(planned.mutant.file, time.monotonic() - start)
+        self.observe_build(
+            planned.mutant.file, time.monotonic() - start, self.units_rebuilt(planned.source.path, targets)
+        )
         if failure is None:
             return None
         detail, diagnostics = failure
@@ -765,12 +806,12 @@ class Runner:
             "configure the build without that step if the project has an option for it"
         )
 
-    def observe_build(self, file: str, seconds: float) -> None:
-        self.build_times.observe(file, seconds)
+    def observe_build(self, file: str, seconds: float, units: int) -> None:
+        self.build_times.observe(file, seconds, units)
         self.mutant_build_seconds += seconds
 
-    def start_estimate(self, test_seconds: Sequence[float], files: Sequence[str]) -> None:
-        self.eta = Eta(test_seconds, files, self.build_times)
+    def start_estimate(self, test_seconds: Sequence[float], files: Sequence[str], units: Sequence[int]) -> None:
+        self.eta = Eta(test_seconds, files, self.build_times, units)
 
     def start_mutant(self, index: int, source: str, mutant: Mutant) -> None:
         self.mutant_started_at = time.monotonic()
@@ -900,12 +941,19 @@ class Runner:
 
     def plan_test(self, test: str, duration: float) -> list[PlannedMutant]:
         coverage = self.coverage_of(test)
+        targets = self.targets_for([test])
+
+        def units(entry: PlannedMutant) -> int:
+            return self.units_rebuilt(entry.source.path, targets)
+
         planned = order_planned(
-            self.plan_mutants(self.source_files(test, coverage)), self.options.order, self.build_times
+            self.plan_mutants(self.source_files(test, coverage), targets), self.options.order, self.build_times, units
         )
         self.warn_about_bundled_code([entry.mutant for entry in planned])
         self.console.plan([entry.mutant for entry in planned])
-        self.start_estimate([duration] * len(planned), [entry.mutant.file for entry in planned])
+        self.start_estimate(
+            [duration] * len(planned), [entry.mutant.file for entry in planned], [units(entry) for entry in planned]
+        )
         return planned
 
     def verify_coverage_data(self, test: str, coverage: dict[Path, FileCoverage]) -> None:
@@ -1114,16 +1162,19 @@ class Runner:
                 for mutant in self.mutants_for(source):
                     entry = covered.setdefault(mutant.id, CoveredMutant(PlannedMutant(source, suppressed, mutant)))
                     entry.tests.append(CoveringTest(test.name, test.duration, source))
+        for entry in covered.values():
+            targets = self.targets_for([test.name for test in entry.tests])
+            entry.units = self.units_rebuilt(entry.planned.source.path, targets)
         return order_mutants(list(covered.values()), self.options.order, self.build_times)
 
     def plan_covered_mutants(self, covered: Sequence[CoveredMutant]) -> None:
         self.console.heading("Mutants")
-        by_file: dict[str, list[Mutant]] = {}
+        by_file: dict[str, list[CoveredMutant]] = {}
         for entry in covered:
-            by_file.setdefault(entry.planned.mutant.file, []).append(entry.planned.mutant)
-        for file, mutants in by_file.items():
-            lines = {mutant.line for mutant in mutants}
-            self.console.note(f"{file}: {plural(len(mutants), 'mutant')} on {plural(len(lines), 'line')}")
+            by_file.setdefault(entry.planned.mutant.file, []).append(entry)
+        for file, entries in by_file.items():
+            mutants = [entry.planned.mutant for entry in entries]
+            self.console.note(mutants_note(file, mutants, [entry.units for entry in entries]))
         if not covered:
             self.console.note("no mutants on the lines the tests execute")
         self.warn_about_bundled_code([entry.planned.mutant for entry in covered])
@@ -1220,6 +1271,7 @@ class Runner:
         self.start_estimate(
             [sum(test.duration for test in entry.tests) for entry in covered],
             [entry.planned.mutant.file for entry in covered],
+            [entry.units for entry in covered],
         )
         width = len(str(len(covered)))
         results: list[MutantResult] = []

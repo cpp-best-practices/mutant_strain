@@ -1,7 +1,7 @@
 import random
 import unittest
 
-from mutant_strain.estimate import BuildTimes, Eta, format_eta
+from mutant_strain.estimate import BuildTimes, Eta, build_load, format_eta
 
 # The ETA after 10% of the mutants must be within this fraction of the time the rest really take.
 ETA_TOLERANCE = 0.25
@@ -36,6 +36,62 @@ class BuildTimesTest(unittest.TestCase):
         times.observe("b.cpp", 6.0)
         self.assertEqual(times.estimate("c.cpp"), 4.0)
 
+    def test_a_build_takes_in_proportion_to_its_load(self) -> None:
+        times = BuildTimes(jobs=2)
+        # Two translation units with two jobs are a load of one and a half, and five are a load of three.
+        times.observe("a.hpp", 3.0, units=2)
+        self.assertEqual(times.estimate("a.hpp", units=2), 3.0)
+        self.assertEqual(times.estimate("a.hpp", units=5), 6.0)
+
+    def test_a_file_never_built_takes_what_its_load_takes_in_the_average_file(self) -> None:
+        times = BuildTimes()
+        times.observe("a.cpp", 2.0)
+        times.observe("b.cpp", 4.0)
+        self.assertEqual(times.estimate("everywhere.hpp", units=5), 15.0)
+
+    def test_before_any_build_the_mutants_that_compile_least_cost_least_and_then_those_with_the_fastest_tests(
+        self,
+    ) -> None:
+        times = BuildTimes()
+        source_with_slow_tests = times.cost("a.cpp", 1, test_seconds=60.0)
+        source_with_fast_tests = times.cost("b.cpp", 1, test_seconds=0.1)
+        header_with_fast_tests = times.cost("everywhere.hpp", 5, test_seconds=0.1)
+        self.assertLess(source_with_fast_tests, source_with_slow_tests)
+        self.assertLess(source_with_slow_tests, header_with_fast_tests)
+
+    def test_once_a_build_is_timed_the_cost_is_the_seconds_of_the_build_and_of_the_tests(self) -> None:
+        times = BuildTimes()
+        times.observe("a.cpp", 2.0)
+        source_with_slow_tests = times.cost("a.cpp", 1, test_seconds=60.0)
+        header_with_fast_tests = times.cost("everywhere.hpp", 5, test_seconds=0.1)
+        self.assertLess(header_with_fast_tests, source_with_slow_tests)
+        self.assertEqual(header_with_fast_tests, times.cost("b.cpp", 1, test_seconds=8.1))
+
+    def test_building_costs_its_load_before_any_build_is_timed_and_its_seconds_after(self) -> None:
+        times = BuildTimes(jobs=4)
+        self.assertEqual(times.build_cost("everywhere.hpp", 5), 2.0)
+        times.observe("a.cpp", 3.0)
+        self.assertEqual(times.build_cost("everywhere.hpp", 5), 6.0)
+        self.assertEqual(times.build_cost("a.cpp", 1), 3.0)
+
+
+class BuildLoadTest(unittest.TestCase):
+    """What a mutant costs to compile, counted in translation units that compile one after another."""
+
+    def test_a_file_compiled_into_one_translation_unit_is_a_load_of_one(self) -> None:
+        self.assertEqual(build_load(1, jobs=8), 1.0)
+
+    def test_a_file_the_build_recorded_nothing_about_is_a_load_of_one(self) -> None:
+        self.assertEqual(build_load(0, jobs=8), 1.0)
+
+    def test_every_further_translation_unit_adds_its_share_of_the_jobs_that_compile_at_once(self) -> None:
+        self.assertEqual(build_load(9, jobs=8), 2.0)
+        self.assertEqual(build_load(17, jobs=8), 3.0)
+        self.assertEqual(build_load(3, jobs=1), 3.0)
+
+    def test_a_build_always_has_one_job(self) -> None:
+        self.assertEqual(build_load(3, jobs=0), 3.0)
+
 
 class EtaTest(unittest.TestCase):
     def test_no_estimate_before_the_first_mutant(self) -> None:
@@ -45,10 +101,24 @@ class EtaTest(unittest.TestCase):
         builds = BuildTimes()
         eta = Eta([2.0, 4.0, 6.0], ["a.cpp", "a.cpp", "b.cpp"], builds)
         builds.observe("a.cpp", 3.0)
-        # The test of the first mutant took half its baseline: the rest take half theirs, plus a 3s build each.
-        eta.finish(0, 4.0, build_seconds=3.0)
-        self.assertEqual(eta.pace(), 0.5)
-        self.assertEqual(eta.remaining(), 3.0 + 2.0 + 3.0 + 3.0)
+        # The test of the first mutant took a quarter of its baseline: the rest take a quarter of theirs, plus a 3s
+        # build each.
+        eta.finish(0, 3.5, build_seconds=3.0)
+        self.assertEqual(eta.pace(), 0.25)
+        self.assertEqual(eta.remaining(), 3.0 + 1.0 + 3.0 + 1.5)
+
+    def test_the_builds_that_remain_take_in_proportion_to_the_translation_units_they_compile(self) -> None:
+        builds = BuildTimes(jobs=2)
+        eta = Eta([0.0, 0.0, 0.0, 0.0], ["a.cpp", "a.hpp", "b.hpp", "a.cpp"], builds, units=[1, 3, 5, 1])
+        builds.observe("a.cpp", 2.0)
+        eta.finish(0, 2.0, build_seconds=2.0)
+        # A translation unit builds in 2s: three of them, two at a time, in 4s, and five in 6s.
+        self.assertEqual(eta.remaining(), 4.0 + 6.0 + 2.0)
+        builds.observe("a.hpp", 5.0, units=3)
+        eta.finish(1, 5.0, build_seconds=5.0)
+        # In a.cpp a load of one takes 2s and in a.hpp it takes 2.5s: b.hpp, never built, is taken for the average,
+        # and the other mutant of a.cpp for what a.cpp took.
+        self.assertEqual(eta.remaining(), 3 * 2.25 + 2.0)
 
     def test_a_mutant_finished_twice_counts_once(self) -> None:
         eta = Eta([2.0, 2.0], ["a.cpp", "a.cpp"], BuildTimes())

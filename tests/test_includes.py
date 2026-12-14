@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest import mock
 
 from mutant_strain.build import Target
-from mutant_strain.includes import compiled_from, files_by_target, headers_of_test_programs, make_rules, ninja_deps
+from mutant_strain.includes import compiled_from, headers_of_test_programs, make_rules, ninja_deps, units_by_target
 
 NINJA_DEPS = """CMakeFiles/sample.dir/src/sample.cpp.o: #deps 3, deps mtime 1797158565468410478 (VALID)
     /project/src/sample.cpp
@@ -190,25 +190,24 @@ class CompiledFromTest(unittest.TestCase):
         )
 
 
-class FilesByTargetTest(unittest.TestCase):
-    def test_a_target_is_compiled_from_what_the_objects_in_its_folder_are(self) -> None:
+class UnitsByTargetTest(unittest.TestCase):
+    def test_a_file_counts_once_for_each_object_file_in_the_folder_of_the_target_that_was_compiled_from_it(
+        self,
+    ) -> None:
         library = Target("sample", frozenset(), Path("/build/CMakeFiles/sample.dir"))
         tests = Target("sample_tests", frozenset(), Path("/build/CMakeFiles/sample_tests.dir"))
         header_only = Target("interface", frozenset(), Path("/build/CMakeFiles/interface.dir"))
+        header, source, other, test = Path("/p/s.hpp"), Path("/p/sample.cpp"), Path("/p/other.cpp"), Path("/p/t.cpp")
         compiled = {
-            Path("/build/CMakeFiles/sample.dir/src/sample.cpp.o"): frozenset({Path("/p/sample.cpp"), Path("/p/s.hpp")}),
-            Path("/build/CMakeFiles/sample.dir/src/other.cpp.o"): frozenset({Path("/p/other.cpp")}),
-            Path("/build/CMakeFiles/sample_tests.dir/t.cpp.o"): frozenset({Path("/p/t.cpp"), Path("/p/s.hpp")}),
+            Path("/build/CMakeFiles/sample.dir/src/sample.cpp.o"): frozenset({source, header}),
+            Path("/build/CMakeFiles/sample.dir/src/other.cpp.o"): frozenset({other, header}),
+            Path("/build/CMakeFiles/sample_tests.dir/t.cpp.o"): frozenset({test, header}),
             Path("/build/CMakeFiles/sample_tests.dir.other/t.cpp.o"): frozenset({Path("/p/elsewhere.cpp")}),
         }
 
         self.assertEqual(
-            files_by_target([library, tests, header_only], compiled),
-            {
-                "sample": frozenset({Path("/p/sample.cpp"), Path("/p/s.hpp"), Path("/p/other.cpp")}),
-                "sample_tests": frozenset({Path("/p/t.cpp"), Path("/p/s.hpp")}),
-                "interface": frozenset(),
-            },
+            units_by_target([library, tests, header_only], compiled),
+            {"sample": {header: 2, source: 1, other: 1}, "sample_tests": {test: 1, header: 1}, "interface": {}},
         )
 
 
