@@ -18,7 +18,7 @@ if HAS_TEXTUAL:
     from textual.widgets import DataTable, Static, TabbedContent
 
     from mutant_strain.safety_nets import Level, RelaxedSafetyNet, SafetyNet
-    from mutant_strain.tui import CodeView, MutationMap, RunHeader, LiveApp, TuiConsole, diff_view
+    from mutant_strain.tui import WORKER_POLL_SECONDS, CodeView, LiveApp, MutationMap, RunHeader, TuiConsole, diff_view
 
 SOURCE = "int clamp(int a, int b)\n{\n    if (a < b)\n        return a;\n    return b;\n}\n"
 MUTANT = Mutant("src/clamp.cpp", 3, 11, SOURCE.index("<"), "ror", "<", "<=")
@@ -369,6 +369,71 @@ class TuiConsoleTest(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             console.run(work)
 
+    def test_a_new_console_draws_on_the_terminal_and_has_started_nothing(self) -> None:
+        console = TuiConsole(io.StringIO(), io.StringIO())
+        self.assertIs(console.headless, False)
+        self.assertIs(make_console().headless, True)
+        self.assertEqual(
+            (console.active, console.paused, console.stop_raised, console.worker_started, console.app, console.worker),
+            (True, False, False, False, None, None),
+        )
+        self.assertIs(console.paused, False)
+        self.assertIs(console.stop_raised, False)
+        self.assertIs(console.worker_started, False)
+
+    def test_the_console_is_an_interactive_one(self) -> None:
+        terminal = mock.Mock(spec=io.StringIO)
+        terminal.isatty.return_value = True
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertIs(TuiConsole(terminal, io.StringIO()).live, True)
+
+    def test_the_run_is_on_a_thread_that_does_not_keep_the_program_alive(self) -> None:
+        console = make_console()
+
+        def work() -> int:
+            console.app.call_from_thread(console.app.exit)  # type: ignore[union-attr]
+            return 0
+
+        console.run(work)
+        assert console.worker is not None
+        self.assertEqual(console.worker.name, "runner")
+        self.assertIs(console.worker.daemon, True)
+
+    def test_a_tui_that_closes_before_the_run_started_is_an_error_that_says_what_to_try(self) -> None:
+        for headless in (True, False):
+            console = TuiConsole(io.StringIO(), io.StringIO(), headless=headless)
+            with self.subTest(headless=headless), mock.patch.object(LiveApp, "run") as run:
+                with self.assertRaises(RuntimeError) as raised:
+                    console.run(lambda: 0)
+                self.assertEqual(str(raised.exception), "the live TUI closed before the run started; try --ui auto")
+                run.assert_called_once_with(headless=headless)
+
+    def test_closing_a_console_that_ran_nothing_only_ends_it(self) -> None:
+        console = make_console()
+        console.close()
+        self.assertIs(console.active, False)
+        self.assertFalse(console.stop_requested.is_set())
+        self.assertEqual(console.err.getvalue(), "")  # type: ignore[attr-defined]
+
+    def test_closing_while_the_run_is_going_stops_it_and_waits_for_the_sources(self) -> None:
+        console = make_console()
+        console.worker = mock.Mock(spec=threading.Thread)
+        console.worker.is_alive.side_effect = [True, True, True, False]
+        console.close()
+        self.assertIs(console.active, False)
+        self.assertTrue(console.stop_requested.is_set())
+        self.assertEqual(console.err.getvalue(), "mutant_strain: stopping the run and restoring the sources…\n")  # type: ignore[attr-defined]
+        self.assertEqual(console.worker.join.call_args_list, [mock.call(WORKER_POLL_SECONDS)] * 2)
+
+    def test_closing_after_the_run_ended_says_nothing(self) -> None:
+        console = make_console()
+        console.worker = mock.Mock(spec=threading.Thread)
+        console.worker.is_alive.return_value = False
+        console.close()
+        self.assertFalse(console.stop_requested.is_set())
+        self.assertEqual(console.err.getvalue(), "")  # type: ignore[attr-defined]
+        console.worker.join.assert_not_called()
+
 
 ASAN_OFF = "fails in 2 translation unit(s), e.g. src/clamp.cpp"
 LTO_ON = "fails for the whole build (CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON)"
@@ -430,6 +495,16 @@ class SafetyNetViewTest(unittest.IsolatedAsyncioTestCase):
             await pilot.click(RunHeader, offset=(header.safety_columns.start, 0))
             await pilot.pause()
             self.assertEqual(self.app.query_one(TabbedContent).active, "stats")
+
+    async def test_a_click_beside_or_below_the_badge_opens_nothing(self) -> None:
+        async with self.app.run_test(size=SIZE) as pilot:
+            self.relax(RelaxedSafetyNet(SafetyNet.ASAN, Level.IGNORE, ASAN_OFF))
+            await self.settle(pilot)
+            header = self.app.query_one(RunHeader)
+            for beside_or_below in ((0, 0), (header.safety_columns.start, 1)):
+                await pilot.click(RunHeader, offset=beside_or_below)
+                await pilot.pause()
+                self.assertEqual(self.app.query_one(TabbedContent).active, "run", beside_or_below)
 
     async def test_survivors_carry_a_caution_while_a_bug_hiding_net_is_off(self) -> None:
         async with self.app.run_test(size=SIZE) as pilot:

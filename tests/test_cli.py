@@ -1,15 +1,17 @@
 import contextlib
 import io
 import os
+import signal
+import subprocess
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from mutant_strain.cli import build_parser, options_from_arguments
+from mutant_strain.cli import build_parser, main, options_from_arguments
 from mutant_strain.console import UiMode
 from mutant_strain.estimate import Order
 from mutant_strain.mutators import Engine
-from mutant_strain.runner import RunOptions, Strategy
+from mutant_strain.runner import RunError, RunOptions, Strategy
 from mutant_strain.safety_nets import Level
 
 
@@ -166,6 +168,72 @@ class RunOptionsTest(unittest.TestCase):
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()):
                 with self.assertRaises(SystemExit):
                     parse(*argv)
+
+
+class Terminal(io.StringIO):
+    """A stream that says it is a terminal, as the one a person reads the errors on is."""
+
+    def isatty(self) -> bool:
+        return True
+
+
+class MainTest(unittest.TestCase):
+    """What the command says and returns when the run does not end by itself, with a stand-in for the run."""
+
+    def run_main(self, outcome: BaseException | int, stderr: io.StringIO, **environment: str) -> tuple[int, str]:
+        with (
+            mock.patch("mutant_strain.cli.run", side_effect=[outcome]),
+            mock.patch("sys.stderr", stderr),
+            mock.patch.dict(os.environ, environment, clear=True),
+        ):
+            return main(["run"]), stderr.getvalue()
+
+    def test_what_the_run_returns_is_the_exit_status(self) -> None:
+        self.assertEqual(self.run_main(3, io.StringIO()), (3, ""))
+
+    def test_an_error_of_the_run_is_one_line_and_exit_status_2(self) -> None:
+        errors = (
+            RunError("no tests selected"),
+            FileNotFoundError("no CMakeCache.txt"),
+            ValueError("bad pattern"),
+            subprocess.CalledProcessError(1, ["git", "status"]),
+        )
+        for error in errors:
+            with self.subTest(error=error):
+                self.assertEqual(self.run_main(error, io.StringIO()), (2, f"mutant_strain: error: {error}\n"))
+
+    def test_on_a_terminal_the_word_error_is_bold_and_red(self) -> None:
+        painted = "mutant_strain: \033[1m\033[31merror:\033[0m no tests selected\n"
+        self.assertEqual(self.run_main(RunError("no tests selected"), Terminal()), (2, painted))
+
+    def test_the_color_is_asked_for_of_the_stream_the_error_goes_to(self) -> None:
+        # Only the stream being a terminal decides here: nothing in the environment asks for color or forbids it.
+        with mock.patch("sys.stdout", Terminal()):
+            status, said = self.run_main(RunError("no tests selected"), io.StringIO())
+        self.assertEqual((status, said), (2, "mutant_strain: error: no tests selected\n"))
+
+    def test_an_interrupted_run_says_how_to_go_on_and_exits_as_a_shell_reports_ctrl_c(self) -> None:
+        self.assertEqual(
+            self.run_main(KeyboardInterrupt(), io.StringIO()),
+            (130, "mutant_strain: interrupted; sources restored, continue with --resume\n"),
+        )
+
+    def test_on_a_terminal_the_word_interrupted_is_bold_and_yellow(self) -> None:
+        painted = "mutant_strain: \033[1m\033[33minterrupted;\033[0m sources restored, continue with --resume\n"
+        self.assertEqual(self.run_main(KeyboardInterrupt(), Terminal()), (130, painted))
+
+    def test_a_request_to_terminate_interrupts_the_run_and_only_the_run(self) -> None:
+        before = signal.getsignal(signal.SIGTERM)
+
+        def terminated(*_: object) -> int:
+            handler = signal.getsignal(signal.SIGTERM)
+            assert callable(handler)
+            handler(signal.SIGTERM, None)
+            return 0
+
+        with mock.patch("mutant_strain.cli.run", side_effect=terminated), mock.patch("sys.stderr", io.StringIO()):
+            self.assertEqual(main(["run"]), 130)
+        self.assertIs(signal.getsignal(signal.SIGTERM), before)
 
 
 if __name__ == "__main__":

@@ -1054,7 +1054,7 @@ class TuiConsole(Console):
     """Collects the run's progress for the TUI, then prints the plain transcript once the TUI has closed."""
 
     def __init__(self, out: TextIO, err: TextIO, headless: bool = False) -> None:
-        super().__init__(out, err, UiMode.LIVE)
+        super().__init__(out, err, UiMode.LIVE)  # pragma: no mutate: auto, the default, makes the same console
         self.live_state = LiveState()
         self.headless = headless
         self.active = True
