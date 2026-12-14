@@ -15,7 +15,7 @@ class GenerateMutantsTest(unittest.TestCase):
         self.assertEqual(summary("x == y; x != y;"), [("ror", "==", "!="), ("ror", "!=", "==")])
 
     def test_logical_connector_replacement(self) -> None:
-        self.assertEqual(summary("a && b || c;"), [("lcr", "&&", "||"), ("lcr", "||", "&&")])
+        self.assertEqual(summary("bool d = a && b || c;"), [("lcr", "&&", "||"), ("lcr", "||", "&&")])
 
     def test_arithmetic_operator_replacement(self) -> None:
         self.assertEqual(
@@ -151,6 +151,10 @@ class SuppressionsTest(unittest.TestCase):
         for source in ("return LOG_INFO(a + b);\n", "LOG_INFO(a + b); std::"):
             with self.subTest(source=source):
                 self.assertEqual([operator for _, operator, _ in suppressed(source)], ["+"])
+
+    def test_a_preprocessor_directive_between_an_arid_name_and_its_parenthesis_is_not_in_the_way(self) -> None:
+        source = "int f() {\n  return LOG_INFO\n#line 7\n  (a + b) - c;\n}\n"
+        self.assertEqual([operator for _, operator, _ in suppressed(source)], ["+"])
 
     def test_an_arid_name_that_is_not_called_suppresses_nothing(self) -> None:
         sources = (

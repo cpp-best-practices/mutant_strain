@@ -8,6 +8,6 @@ using Value = int;
 [[nodiscard]] bool both(bool lhs, bool rhs);
 [[nodiscard]] int scale(int value, int factor);
 [[nodiscard]] int offset(int value);
-[[nodiscard]] Value *first(Value *values);
+[[nodiscard]] long distance(const Value *first, const Value *last);
 
 #endif

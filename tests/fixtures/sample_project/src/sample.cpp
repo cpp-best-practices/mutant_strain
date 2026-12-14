@@ -14,7 +14,7 @@ int scale(int value, int factor) { return value * factor; }
 
 int offset(int value) { return value + 1; }// mutate-off
 
-Value *first(Value *values)
+long distance(const Value *first, const Value *last)
 {
-  return values;
+  return last - first;
 }

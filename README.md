@@ -52,8 +52,8 @@ pip install "mutant_strain[ui] @ git+https://github.com/cpp-best-practices/mutan
 pip install "mutant_strain[tree-sitter,ui] @ git+https://github.com/cpp-best-practices/mutant_strain"
 ```
 
-The `tree-sitter` extra is worth having: it is the engine `--engine auto` prefers, and far fewer of its mutants fail to
-compile than of the built-in lexer's ([What is mutated](#what-is-mutated)).
+The `tree-sitter` extra is worth having: it is the engine `--engine auto` prefers, because it parses the source, where
+the built-in lexer goes by where the tokens stand ([What is mutated](#what-is-mutated)).
 
 `mutant_strain --version` prints the version and, for a copy from git, its commit, as in `mutant_strain 0.1.0 (e18941d)`.
 Every run starts its output with the same line, so a log or a bug report names what wrote it.
@@ -109,24 +109,23 @@ shortened. Every mutant gets a line as soon as its result is known:
 
 ```text
 ▸ Baseline 1/2: sample_tests
-  ✓ baseline passed in 0.04s; mutants time out after 10s
+  ✓ baseline passed in 0.03s; mutants time out after 10s
   ✓ the tests write coverage data for project sources
 
 ▸ Baseline 2/2: other_tests
   ✓ baseline passed in 0.03s; mutants time out after 10s
 
 ▸ Mutants
-  · src/sample.cpp: 8 mutants on 6 lines
-  [1/8] survived               src/sample.cpp:7:13 [ror] `<` → `<=`  sample_tests: 0.04s, not_reached  id 37a280a5  ETA 2s
-  [2/8] survived               src/sample.cpp:7:13 [ror] `<` → `>=`  sample_tests: 0.03s, not_reached  id 31b12689  ETA 2s
-  [3/8] survived               src/sample.cpp:11:44 [lcr] `&&` → `||`  sample_tests: 0.03s, not_reached  id f1fd22af  ETA 2s
-  [4/8] killed_by_sanitizer    src/sample.cpp:13:49 [aor] `*` → `/`  sample_tests: 0.17s  id ad01f1ba  ETA 2s
-  [5/8] ignored                src/sample.cpp:15:38 [aor] `+` → `-`  sample_tests: line suppressed by a mutate-off comment  id 15789913  ETA 1s
-  [6/8] compile_error          src/sample.cpp:17:7 [aor] `*` → `/`  sample_tests: rejected by -fsyntax-only  id 5067a9c3  ETA 1s
-  [7/8] compile_error          src/sample.cpp:17:20 [aor] `*` → `/`  sample_tests: rejected by -fsyntax-only  id 51d7bd2e  ETA 0s
-  [8/8] survived               src/sample.cpp:3:40 [aor] `+` → `-`  other_tests: 0.03s  id 75d7c8b2  ETA 0s
-  [8/8] killed                 src/sample.cpp:3:40 [aor] `+` → `-`  sample_tests: 0.03s  id 75d7c8b2  ETA 0s
-  ✓ sources restored and rebuilt (0.3s)
+  · src/sample.cpp: 7 mutants on 6 lines
+  [1/7] survived               src/sample.cpp:7:13 [ror] `<` → `<=`  sample_tests: 0.03s, not_reached  id 37a280a5  ETA 7s
+  [2/7] survived               src/sample.cpp:7:13 [ror] `<` → `>=`  sample_tests: 0.03s, not_reached  id 31b12689  ETA 6s
+  [3/7] survived               src/sample.cpp:11:44 [lcr] `&&` → `||`  sample_tests: 0.03s, not_reached  id f1fd22af  ETA 5s
+  [4/7] killed_by_sanitizer    src/sample.cpp:13:49 [aor] `*` → `/`  sample_tests: 0.14s  id ad01f1ba  ETA 4s
+  [5/7] ignored                src/sample.cpp:15:38 [aor] `+` → `-`  sample_tests: line suppressed by a mutate-off comment  id 15789913  ETA 2s
+  [6/7] compile_error          src/sample.cpp:19:15 [aor] `-` → `+`  sample_tests: rejected by -fsyntax-only  id fbe36316  ETA 1s
+  [7/7] survived               src/sample.cpp:3:40 [aor] `+` → `-`  other_tests: 0.03s  id 75d7c8b2  ETA 0s
+  [7/7] killed                 src/sample.cpp:3:40 [aor] `+` → `-`  sample_tests: 0.03s  id 75d7c8b2  ETA 0s
+  ✓ sources restored and rebuilt (0.4s)
   sample_tests   score 40.0%   killed 1  sanitizer 1  timeout 0  survived 3
   other_tests    score 0.0%   killed 0  sanitizer 0  timeout 0  survived 1
 
@@ -155,17 +154,17 @@ sample_project/src/sample.cpp:11:44: warning: survived [lcr] `&&` → `||` (not_
   5. src/sample.cpp:11 `&&` → `||` survived (not_reached), the only mutant tested in both(): add a test input that takes the other branch
 
 ▸ Files
-  src/sample.cpp   40.0%   8 mutants  2 detected  3 survived
+  src/sample.cpp   40.0%   7 mutants  2 detected  3 survived
 
 ▸ Summary
-  mutants   8   killed 1  killed_by_sanitizer 1  survived 3  compile_error 2  ignored 1
+  mutants   7   killed 1  killed_by_sanitizer 1  survived 3  compile_error 1  ignored 1
   mutation score 40.0%
   html      mutant_strain-report/index.html
   markdown  mutant_strain-report/summary.md
   report    mutant_strain-report/report.json
   events    mutant_strain-report/events.jsonl
 
-finished after 2.4s
+finished after 5.7s
 ```
 
 A mutant has a line for each test that ran on it: the tests that execute its line run fastest first, until one
@@ -266,13 +265,18 @@ are:
 | Engine | Needs | Of the mutants that compile, it finds | Of its mutants, do not compile |
 | --- | --- | --- | --- |
 | `tree-sitter` | the `tree-sitter` extra | 99.6% | 3.8% |
-| `lexer` | nothing | 100% | 12.9% |
+| `lexer` | nothing | 100% | 3.7% |
 | `cppcheck` | `cppcheck` on `PATH` | 81.6% | 5.7% |
 
-The figures are from [a comparison on five projects](https://github.com/cpp-best-practices/mutant_strain/issues/99).
+The figures are from [a comparison on five projects](https://github.com/cpp-best-practices/mutant_strain/issues/99);
+the lexer's second one is from the same mutants since it tells a declaration from an expression (it was 12.9%).
 `--engine auto` takes `tree-sitter` when it is installed and the `lexer` otherwise. `cppcheck` is for those who ask for
 it: it stops the run at a file it cannot parse, which was a third of the files of ten projects. None of the engines
 resolves types, so some mutants are not valid code: those are `compile_error`, and outside the score.
+
+The lexer has no parse tree, so it reads `Node* next` as a declaration by where it stands: at namespace or class
+scope, in the parameters of a function, at the start of a statement or of a condition. Where that does not settle it,
+as in the arguments of a macro that a function calls, the `*` stays an operator and the compiler rejects its mutant.
 
 `constexpr` and `consteval` functions that only the compiler evaluates run no line, so no test "executes" them.
 mutant_strain finds them in the files the test programs are compiled from, lists their lines as not mutated, and mutates
@@ -520,7 +524,7 @@ CI runs more than the tests: formatting and lint (`ruff`), types (`mypy --strict
 limits (`lizard`), copy-paste detection, a fuzz target, and mutation testing of the functions a pull request changes.
 `.github/workflows/ci.yml` has each command, and `requirements-ci.txt` pins the tools.
 
-The code is in `mutant_strain/`: `cli.py` reads the options, `runner.py` drives a run, `mutators.py` and the two
+The code is in `mutant_strain/`: `cli.py` reads the options, `runner.py` drives a run, `mutators.py` and the three
 `*_engine.py` files find the mutants, `build.py`, `ctest.py` and `coverage.py` run the tools, and `report.py`,
 `console.py` and `tui.py` show the results. `CLAUDE.md` says how to check a change to the live TUI by looking at it.
 

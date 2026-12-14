@@ -97,14 +97,6 @@ class InterruptingConsole(RecordingConsole):
             raise KeyboardInterrupt
 
 
-PARSED_STATES = [
-    (3, "aor", "-", "killed"),
-    (7, "ror", "<=", "survived"),
-    (7, "ror", ">=", "survived"),
-    (11, "lcr", "||", "survived"),
-    (13, "aor", "/", "killed_by_sanitizer"),
-    (15, "aor", "-", "ignored"),
-]
 # A macro from a header that cppcheck, which analyzes each source alone, cannot expand and so cannot parse around.
 UNKNOWN_MACRO_DEFINITION = "#define SAMPLE_LOG(value)\n"
 UNKNOWN_MACRO_USE = "\nint logged(int value) { SAMPLE_LOG(value) return value; }\n"
@@ -115,8 +107,8 @@ SINGLE_TEST_STATES = [
     (11, "lcr", "||", "survived"),
     (13, "aor", "/", "killed_by_sanitizer"),
     (15, "aor", "-", "ignored"),
-    (17, "aor", "/", "compile_error"),
-    (17, "aor", "/", "compile_error"),
+    # The difference of two pointers: their sum is no valid code, which no engine can know without their types.
+    (19, "aor", "+", "compile_error"),
 ]
 
 
@@ -197,7 +189,7 @@ ALL_OF_THREE_TEST = """#include "sample.hpp"
 int main()
 {
   int values[] = { 1, 2 };
-  if (first(values) != values) { return 1; }
+  if (distance(values, values + 2) != 2) { return 1; }
   return all(true, true, true) ? 0 : 1;
 }
 """
@@ -209,7 +201,8 @@ constexpr int twice(int value) { return value * 2; }
 
 #endif
 """
-# square is checked only by a static_assert, so no test executes it; first_of's `*` mutated to `/` is invalid code.
+# square is checked only by a static_assert, so no test executes it; distance's `-` mutated to `+` adds two
+# pointers, which is invalid code.
 COMPILE_TIME_HEADER = "[[nodiscard]] int add(int lhs, int rhs);\n"
 COMPILE_TIME_SOURCE = """#include "sample.hpp"
 
@@ -219,11 +212,11 @@ using Value = int;
 
 constexpr int square(int value) { return value * value; }
 
-constexpr int first_of(const Value *values) { return values[0]; }
+constexpr long distance(const Value *first, const Value *last) { return last - first; }
 
 constexpr Value table[] = { 4, 5 };
 static_assert(square(3) == 9);
-static_assert(first_of(table) == 4);
+static_assert(distance(table, table + 2) == 2);
 """
 COMPILE_TIME_TEST = '#include "sample.hpp"\n\nint main() { return add(2, 3) == 5 ? 0 : 1; }\n'
 
@@ -327,8 +320,8 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("▸ Baseline 1/1: sample_tests", stdout)
         self.assertIn("✓ baseline passed in", stdout)
         self.assertIn("▸ Mutants", stdout)
-        self.assertIn("· src/sample.cpp: 8 mutants on 6 lines", stdout)
-        self.assertIn("[2/8] survived", stdout)
+        self.assertIn("· src/sample.cpp: 7 mutants on 6 lines", stdout)
+        self.assertIn("[2/7] survived", stdout)
         self.assertIn("rejected by -fsyntax-only", stdout)
         self.assertIn("✓ sources restored and rebuilt", stdout)
         self.assertIn("mutation score 40.0%   ✗ below --threshold 50%", stdout)
@@ -336,7 +329,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn(f"{self.root.resolve() / 'src' / 'sample.cpp'}:7:13: warning: survived [ror]", stdout)
         self.assertIn("    7 |   if (value < 0) { return 0; }\n      |             ^\n      |             <=\n", stdout)
         self.assertIn("▸ Files", stdout)
-        self.assertRegex(stdout, r"src/sample\.cpp\s+40\.0%\s+8 mutants\s+2 detected\s+3 survived")
+        self.assertRegex(stdout, r"src/sample\.cpp\s+40\.0%\s+7 mutants\s+2 detected\s+3 survived")
         self.assertIn("summary.md", stdout)
         self.assertIn(
             "**Mutation score: 40.0%** ❌ below the 50% threshold", (self.report_dir / "summary.md").read_text()
@@ -345,7 +338,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual((self.root / "src" / "sample.cpp").read_bytes(), self.original_source)
         self.assertTrue((self.report_dir / "events.jsonl").is_file())
 
-    def assert_parsing_engine_skips_declarators(self, engine: str) -> None:
+    def assert_engine_skips_declarators(self, engine: str) -> None:
         configure_project(self.root, self.build_dir)
 
         exit_code, stdout, _ = run_cli(
@@ -361,15 +354,15 @@ class EndToEndTest(unittest.TestCase):
 
         self.assertEqual(exit_code, 0, stdout)
         self.assertIn(f"✓ mutation engine: {engine}", stdout)
-        self.assertEqual(self.mutant_states(), PARSED_STATES)
+        self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES)
 
     @unittest.skipUnless(tree_sitter_engine.is_available(), "needs the tree-sitter and tree-sitter-cpp packages")
     def test_tree_sitter_engine(self) -> None:
-        self.assert_parsing_engine_skips_declarators("tree-sitter")
+        self.assert_engine_skips_declarators("tree-sitter")
 
     @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
     def test_cppcheck_engine(self) -> None:
-        self.assert_parsing_engine_skips_declarators("cppcheck")
+        self.assert_engine_skips_declarators("cppcheck")
 
     def assert_test_code_is_not_mutated(self, engine: str) -> None:
         (self.root / "mutant_strain.toml").unlink()
@@ -535,7 +528,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(exit_code, 0, stdout + stderr)
         self.assertIn(f"✓ mutation engine: {engine}", stdout)
         self.assertNotIn("cppcheck", stdout + stderr)
-        self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES if engine is Engine.LEXER else PARSED_STATES)
+        self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES)
 
     @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
     def test_cppcheck_engine_stops_at_a_source_it_cannot_parse(self) -> None:
@@ -633,11 +626,11 @@ class EndToEndTest(unittest.TestCase):
 
         self.assertEqual(exit_code, 0, stdout)
         self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES)
-        self.assertIn("· src/sample.cpp: 8 mutants on 6 lines", stdout)
+        self.assertIn("· src/sample.cpp: 7 mutants on 6 lines", stdout)
         # Both tests cover add, so its mutant costs the most and runs last.
-        self.assertIn("[8/8] killed", stdout)
+        self.assertIn("[7/7] killed", stdout)
         # Either test may be the one that kills add, so the per-test lines vary; the combined score doesn't.
-        self.assertIn("src/sample.cpp   40.0%   8 mutants  2 detected  3 survived", stdout)
+        self.assertIn("src/sample.cpp   40.0%   7 mutants  2 detected  3 survived", stdout)
         self.assertIn("✓ sources restored and rebuilt", stdout)
         # Both tests kill the mutant of add; whichever runs first is the only one to run.
         add = [event["test"] for event in self.mutant_events() if event["line"] == 3]
@@ -706,8 +699,8 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(exit_code, 0, second)
         self.assertIn("✓ build cache: 0 mutants known to break the build at this commit", first)
         self.assertNotIn("known from the cache", first)
-        self.assertIn("✓ build cache: 2 mutants known to break the build at this commit", second)
-        self.assertEqual(second.count("rejected by -fsyntax-only, known from the cache"), 2)
+        self.assertIn("✓ build cache: 1 mutant known to break the build at this commit", second)
+        self.assertEqual(second.count("rejected by -fsyntax-only, known from the cache"), 1)
         self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES)
         self.assertEqual((self.root / "src" / "sample.cpp").read_bytes(), self.original_source)
 
@@ -731,7 +724,7 @@ class EndToEndTest(unittest.TestCase):
                 # GCC warns with -Wparentheses, and Clang with the part of it that it calls -Wlogical-op-parentheses.
                 rejected = rf"rejected by -Werror=(?:logical-op-)?parentheses{cached}  id "
                 self.assertEqual(len(re.findall(rejected, stdout)), 2, stdout)
-                self.assertRegex(stdout, r"mutants +\d+ .*compile_error 2  rejected_by_warning 2")
+                self.assertRegex(stdout, r"mutants +\d+ .*compile_error 1  rejected_by_warning 2")
                 report = json.loads((self.report_dir / "report.json").read_text())
                 statuses = {mutant["status"] for mutant in report["files"]["src/sample.cpp"]["mutants"][-2:]}
                 self.assertEqual(statuses, {"CompileError"})
@@ -790,7 +783,7 @@ class EndToEndTest(unittest.TestCase):
         exit_code, stdout, _ = self.run_per_mutant()
 
         self.assertEqual(exit_code, 0, stdout)
-        self.assertEqual(stdout.count("rejected by -fsyntax-only, known from the cache"), 2)
+        self.assertEqual(stdout.count("rejected by -fsyntax-only, known from the cache"), 1)
 
     def test_a_new_commit_starts_an_empty_build_cache(self) -> None:
         configure_project(self.root, self.build_dir)
@@ -1092,7 +1085,7 @@ class EndToEndTest(unittest.TestCase):
                     [
                         (3, "aor", "-", "killed"),
                         (7, "aor", "/", "killed_at_compile_time"),
-                        (9, "aor", "/", "compile_error"),
+                        (9, "aor", "+", "compile_error"),
                     ],
                 )
                 self.assertIn("mutation score 100.0%", stdout)
