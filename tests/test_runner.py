@@ -9,11 +9,11 @@ from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
-from strain.estimate import BuildTimes, Order
-from strain.mutators import Engine, Mutant, Suppressions
-from strain.operator_sites import EngineError
-from strain.results import CombinedResult, MutantResult, MutantState, SurvivorKind
-from strain.build import (
+from mutant_strain.estimate import BuildTimes, Order
+from mutant_strain.mutators import Engine, Mutant, Suppressions
+from mutant_strain.operator_sites import EngineError
+from mutant_strain.results import CombinedResult, MutantResult, MutantState, SurvivorKind
+from mutant_strain.build import (
     BuildClock,
     CompilationDatabase,
     CompileCommand,
@@ -23,11 +23,11 @@ from strain.build import (
     nanoseconds,
     whole_seconds,
 )
-from strain.config import CONFIG_FILE, Config
-from strain.console import BOLD, DIM
-from strain.coverage import FileCoverage
-from strain.ctest import RunResult, Scheduling
-from strain.runner import (
+from mutant_strain.config import CONFIG_FILE, Config
+from mutant_strain.console import BOLD, DIM
+from mutant_strain.coverage import FileCoverage
+from mutant_strain.ctest import RunResult, Scheduling
+from mutant_strain.runner import (
     CoveredMutant,
     CoveringTest,
     Outcome,
@@ -36,7 +36,7 @@ from strain.runner import (
     RunOptions,
     SourceFile,
     Strategy,
-    StrainError,
+    RunError,
     batches,
     listed,
     needs_git,
@@ -131,7 +131,7 @@ class ParallelTestsTest(unittest.TestCase):
         return RunResult(returncode=returncode, output="", duration=0.1, timed_out=False)
 
     def outcomes(self) -> list[tuple[str, MutantState]]:
-        with mock.patch("strain.ctest.run_test", side_effect=self.run_test):
+        with mock.patch("mutant_strain.ctest.run_test", side_effect=self.run_test):
             outcomes = self.runner.run_covering_tests(self.entry, self.entry.tests, "")
         return [(test.name, outcome.state) for test, outcome in outcomes]
 
@@ -162,7 +162,7 @@ class ParallelTestsTest(unittest.TestCase):
 
     def test_jobs_cannot_be_combined_with_the_per_test_strategy(self) -> None:
         self.runner.options = RunOptions(strategy=Strategy.PER_TEST, jobs=2)
-        with self.assertRaises(StrainError) as refused:
+        with self.assertRaises(RunError) as refused:
             self.runner.check_jobs()
         self.assertEqual(
             str(refused.exception),
@@ -337,7 +337,7 @@ class PlanTest(unittest.TestCase):
         self.runner.config = Config(ignored_mutants=frozenset({MUTANT.id}))
         self.assertEqual(
             self.runner.ignored_outcome(self.planned(MUTANT)),
-            Outcome(MutantState.IGNORED, detail="ignored in strain.toml"),
+            Outcome(MutantState.IGNORED, detail="ignored in mutant_strain.toml"),
         )
         self.assertIsNone(self.runner.ignored_outcome(self.planned(self.fast)))
 
@@ -349,7 +349,7 @@ class BannerTest(unittest.TestCase):
         console.paint.side_effect = lambda text, style: f"<{style}>{text}</>"
         runner.source_dir, runner.build_dir = Path("/work/project"), Path("/work/build")
         runner.options = RunOptions(report_dir=Path("out"))
-        with mock.patch("strain.runner.describe", return_value="mutant_strain 1.2.3 (abc1234)"):
+        with mock.patch("mutant_strain.runner.describe", return_value="mutant_strain 1.2.3 (abc1234)"):
             runner.show_banner()
         console.line.assert_called_once_with(
             f"<{BOLD}>mutant_strain 1.2.3 (abc1234)</> <{DIM}>mutation testing for CMake/CTest</>"
@@ -373,14 +373,14 @@ class FindSitesTest(unittest.TestCase):
         )
 
     def test_the_engine_of_the_run_is_given_the_text_of_the_source(self) -> None:
-        with mock.patch("strain.runner.operator_sites", return_value=mock.sentinel.sites) as operator_sites:
+        with mock.patch("mutant_strain.runner.operator_sites", return_value=mock.sentinel.sites) as operator_sites:
             self.assertIs(self.runner.find_sites(self.source), mock.sentinel.sites)
         operator_sites.assert_called_once_with(Engine.CPPCHECK, self.source.text)
 
     def test_a_source_the_engine_cannot_parse_is_named_with_the_way_around_it(self) -> None:
         cannot_parse = EngineError("cppcheck cannot parse it, line 3")
-        with mock.patch("strain.runner.operator_sites", side_effect=cannot_parse):
-            with self.assertRaises(StrainError) as refused:
+        with mock.patch("mutant_strain.runner.operator_sites", side_effect=cannot_parse):
+            with self.assertRaises(RunError) as refused:
                 self.runner.find_sites(self.source)
         self.assertEqual(str(refused.exception), "src/a.cpp: cppcheck cannot parse it, line 3, or pass --engine lexer")
         self.assertIs(refused.exception.__cause__, cannot_parse)
@@ -480,7 +480,7 @@ class BuildMutantTest(unittest.TestCase):
     def test_the_folder_its_build_writes_coverage_data_to_says_whose_it_is_and_is_gone_after_the_build(self) -> None:
         self.build(None)
         aside = Path(self.build_failure.call_args.args[-1]["GCOV_PREFIX"])
-        self.assertTrue(aside.name.startswith("strain-build-"), aside)
+        self.assertTrue(aside.name.startswith("mutant_strain-build-"), aside)
         self.assertFalse(aside.exists())
 
     def test_a_failed_static_assert_is_a_kill_at_compile_time_with_the_error_as_its_detail(self) -> None:
@@ -833,10 +833,10 @@ class NewRunnerTest(unittest.TestCase):
     def test_its_journal_is_in_the_build_folder_and_makes_each_source_it_writes_newer_than_the_last_build(self) -> None:
         journal = self.runner.journal
         clock = self.runner.build_clock
-        self.assertEqual(journal.directory, self.build_dir / "strain-journal")
+        self.assertEqual(journal.directory, self.build_dir / "mutant_strain-journal")
         self.assertEqual(journal.after_write, clock.make_newer_than_the_build)
         # Until the build tool is known to compare times more finely, a later second is what makes a source newer.
-        self.assertEqual((clock.mark, clock.stamp), (self.build_dir / "strain-journal" / "built", whole_seconds))
+        self.assertEqual((clock.mark, clock.stamp), (self.build_dir / "mutant_strain-journal" / "built", whole_seconds))
 
     def test_until_it_is_checked_it_has_the_default_configuration_and_no_compile_command(self) -> None:
         self.assertEqual(self.runner.config, Config())
@@ -875,14 +875,14 @@ class PrepareTest(unittest.TestCase):
 
     def test_a_build_that_fails_before_any_mutation_ends_the_run_with_the_command_to_try(self) -> None:
         self.build.return_value = False
-        with self.assertRaises(StrainError) as raised:
+        with self.assertRaises(RunError) as raised:
             self.runner.prepare()
         self.assertEqual(str(raised.exception), "`cmake --build /build` fails before any mutation")
 
     def test_since_keeps_the_changed_lines_and_says_how_many_there_are_in_how_many_files(self) -> None:
         self.runner.options = RunOptions(build_dir=Path("/build"), since="main")
         changed = {"src/a.cpp": {3, 4}, "src/b.cpp": {9}}
-        with mock.patch("strain.runner.git.changed_lines", return_value=changed) as changed_lines:
+        with mock.patch("mutant_strain.runner.git.changed_lines", return_value=changed) as changed_lines:
             self.runner.prepare()
         changed_lines.assert_called_once_with(Path("/project"), "main")
         self.assertEqual(self.runner.since, changed)
@@ -896,13 +896,13 @@ class GeneratorCheckTest(unittest.TestCase):
         self.runner = object.__new__(Runner)
         self.console = self.runner.console = mock.Mock()
         self.runner.build_dir = Path("/build")
-        self.runner.build_clock = BuildClock(Path("/build/strain-journal/built"))
+        self.runner.build_clock = BuildClock(Path("/build/mutant_strain-journal/built"))
 
     def check(self, cache: dict[str, str], stamp: object = whole_seconds) -> None:
         with (
-            mock.patch("strain.runner.read_cmake_cache", return_value=cache) as read,
-            mock.patch("strain.runner.stamp_for", return_value=stamp) as stamp_for,
-            mock.patch("strain.runner.os.cpu_count", return_value=6),
+            mock.patch("mutant_strain.runner.read_cmake_cache", return_value=cache) as read,
+            mock.patch("mutant_strain.runner.stamp_for", return_value=stamp) as stamp_for,
+            mock.patch("mutant_strain.runner.os.cpu_count", return_value=6),
             mock.patch.dict(os.environ, {}, clear=True),
         ):
             self.runner.check_generator()
@@ -935,10 +935,10 @@ class CheckPrerequisitesTest(unittest.TestCase):
 
     def check(self, problems: list[str]) -> None:
         with (
-            mock.patch("strain.runner.prerequisite_problems", return_value=problems) as self.problems,
-            mock.patch("strain.runner.read_cxx_compiler", return_value=mock.sentinel.compiler) as self.compiler,
-            mock.patch("strain.runner.gcov_version_text", return_value="gcov 13.2.0"),
-            mock.patch("strain.runner.version_text", return_value="cmake version 3.28.3") as self.version_text,
+            mock.patch("mutant_strain.runner.prerequisite_problems", return_value=problems) as self.problems,
+            mock.patch("mutant_strain.runner.read_cxx_compiler", return_value=mock.sentinel.compiler) as self.compiler,
+            mock.patch("mutant_strain.runner.gcov_version_text", return_value="gcov 13.2.0"),
+            mock.patch("mutant_strain.runner.version_text", return_value="cmake version 3.28.3") as self.version_text,
         ):
             self.runner.check_prerequisites(mock.sentinel.commands)
 
@@ -952,7 +952,7 @@ class CheckPrerequisitesTest(unittest.TestCase):
         self.console.step.assert_called_once_with("coverage instrumentation is enabled and gcov matches the compiler")
 
     def test_the_problems_stop_the_run_all_at_once(self) -> None:
-        with self.assertRaises(StrainError) as refused:
+        with self.assertRaises(RunError) as refused:
             self.check(["no coverage", "gcov is missing"])
         self.assertEqual(
             str(refused.exception),
@@ -970,7 +970,7 @@ class RunnerBuildTest(unittest.TestCase):
         runner.build_clock = mock.Mock()
         environ = {"GCOV_PREFIX": "/aside"}
 
-        with mock.patch("strain.runner.build", return_value=True) as build:
+        with mock.patch("mutant_strain.runner.build", return_value=True) as build:
             self.assertTrue(runner.build(["sample_tests", "other_tests"], environ))
 
         console.build_started.assert_called_once_with(
@@ -1064,7 +1064,7 @@ class CoverageDataTest(unittest.TestCase):
 
     def test_a_test_that_wrote_none_for_a_project_source_ends_the_run_with_the_flags_to_set(self) -> None:
         elsewhere = {Path("/usr/include/stdio.h"): FileCoverage(), Path("/project/build/generated.c"): FileCoverage()}
-        with self.assertRaises(StrainError) as raised:
+        with self.assertRaises(RunError) as raised:
             self.runner.verify_coverage_data("unit", elsewhere)
         message = str(raised.exception)
         self.assertTrue(message.startswith("test unit passed but no coverage data was written for any "), message)
@@ -1135,7 +1135,7 @@ class RequireMutantsTest(unittest.TestCase):
         self.notes = self.runner.compile_time_notes = mock.Mock(return_value=[])  # type: ignore[method-assign]
 
     def message(self) -> str:
-        with self.assertRaises(StrainError) as raised:
+        with self.assertRaises(RunError) as raised:
             self.runner.require_mutants([])
         return str(raised.exception)
 

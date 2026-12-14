@@ -1,6 +1,6 @@
 import unittest
 
-from strain.lexer import TokenKind, tokenize
+from mutant_strain.lexer import TokenKind, tokenize
 
 
 def code_texts(source: str) -> list[str]:

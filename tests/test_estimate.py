@@ -1,7 +1,7 @@
 import random
 import unittest
 
-from strain.estimate import BuildTimes, Eta, format_eta
+from mutant_strain.estimate import BuildTimes, Eta, format_eta
 
 # The ETA after 10% of the mutants must be within this fraction of the time the rest really take.
 ETA_TOLERANCE = 0.25

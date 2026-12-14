@@ -1,4 +1,4 @@
-"""Runs `strain run --ui live` in a pseudo-terminal and saves what the screen shows as text and PNG frames.
+"""Runs `mutant_strain run --ui live` in a pseudo-terminal and saves what the screen shows as text and PNG frames.
 
     pip install -e '.[ui-snapshot]'
     python tools/ui_snapshot.py tests/fixtures/sample_project --size 120x36 --keys 2,down,q
@@ -132,7 +132,7 @@ def spawn(project: Path, columns: int, lines: int, extra: Sequence[str]) -> tupl
     if pid == 0:
         os.chdir(project)
         os.environ["TERM"] = "xterm-256color"
-        os.execvp(sys.executable, [sys.executable, "-m", "strain", "run", "--ui", "live", *extra])  # noqa: S606 - replaces the forked child with strain, by design
+        os.execvp(sys.executable, [sys.executable, "-m", "mutant_strain", "run", "--ui", "live", *extra])  # noqa: S606 - replaces the forked child with the run, by design
     ioctl(descriptor, termios.TIOCSWINSZ, struct.pack("HHHH", lines, columns, 0, 0))
     os.kill(pid, signal.SIGWINCH)
     return pid, descriptor

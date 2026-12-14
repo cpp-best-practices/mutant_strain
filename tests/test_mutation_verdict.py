@@ -10,17 +10,17 @@ mutation_verdict = load_tool("mutation_verdict")
 
 # What `mutmut results --all true` prints: every mutant of every module, with what became of it.
 RESULTS = """\
-    strain.report.x_format_score__mutmut_1: killed
-    strain.report.x_format_score__mutmut_2: survived
-    strain.report.x_format_score__mutmut_3: timeout
-    strain.report.x_summary_line__mutmut_1: not checked
-    strain.runner.xǁRunnerǁspare__mutmut_1: no tests
-    strain.runner.xǁRunnerǁspare__mutmut_2: check was interrupted by user
-    strain.runner.xǁRunnerǁspare__mutmut_3: suspicious
-    strain.console.x_plural__mutmut_1: survived
+    mutant_strain.report.x_format_score__mutmut_1: killed
+    mutant_strain.report.x_format_score__mutmut_2: survived
+    mutant_strain.report.x_format_score__mutmut_3: timeout
+    mutant_strain.report.x_summary_line__mutmut_1: not checked
+    mutant_strain.runner.xǁRunnerǁspare__mutmut_1: no tests
+    mutant_strain.runner.xǁRunnerǁspare__mutmut_2: check was interrupted by user
+    mutant_strain.runner.xǁRunnerǁspare__mutmut_3: suspicious
+    mutant_strain.console.x_plural__mutmut_1: survived
 """
-CHANGED = ["strain.report.x_format_score__mutmut_*", "strain.report.x_summary_line__mutmut_*"]
-RUNNER = ["strain.runner.xǁRunnerǁspare__mutmut_*"]
+CHANGED = ["mutant_strain.report.x_format_score__mutmut_*", "mutant_strain.report.x_summary_line__mutmut_*"]
+RUNNER = ["mutant_strain.runner.xǁRunnerǁspare__mutmut_*"]
 
 
 class VerdictsTest(unittest.TestCase):
@@ -28,10 +28,10 @@ class VerdictsTest(unittest.TestCase):
         self.assertEqual(
             mutation_verdict.verdicts(RESULTS, CHANGED),
             {
-                "strain.report.x_format_score__mutmut_1": "killed",
-                "strain.report.x_format_score__mutmut_2": "survived",
-                "strain.report.x_format_score__mutmut_3": "timeout",
-                "strain.report.x_summary_line__mutmut_1": "not checked",
+                "mutant_strain.report.x_format_score__mutmut_1": "killed",
+                "mutant_strain.report.x_format_score__mutmut_2": "survived",
+                "mutant_strain.report.x_format_score__mutmut_3": "timeout",
+                "mutant_strain.report.x_summary_line__mutmut_1": "not checked",
             },
         )
 
@@ -39,9 +39,9 @@ class VerdictsTest(unittest.TestCase):
         self.assertEqual(
             mutation_verdict.verdicts("\nmutmut: done\n" + RESULTS, RUNNER).keys(),
             {
-                "strain.runner.xǁRunnerǁspare__mutmut_1",
-                "strain.runner.xǁRunnerǁspare__mutmut_2",
-                "strain.runner.xǁRunnerǁspare__mutmut_3",
+                "mutant_strain.runner.xǁRunnerǁspare__mutmut_1",
+                "mutant_strain.runner.xǁRunnerǁspare__mutmut_2",
+                "mutant_strain.runner.xǁRunnerǁspare__mutmut_3",
             },
         )
 
@@ -72,8 +72,8 @@ class MainTest(unittest.TestCase):
         status, report = self.run_tool(RESULTS, CHANGED)
         self.assertEqual(status, 1)
         self.assertIn("3 of 4 mutants of the changed functions were checked", report)
-        self.assertIn("strain.report.x_format_score__mutmut_2: survived", report)
-        self.assertNotIn("strain.console.x_plural__mutmut_1", report)
+        self.assertIn("mutant_strain.report.x_format_score__mutmut_2: survived", report)
+        self.assertNotIn("mutant_strain.console.x_plural__mutmut_1", report)
         self.assertIn("# pragma: no mutate", report)
 
     def test_no_survivor_among_the_mutants_that_were_checked_passes(self) -> None:
@@ -84,12 +84,12 @@ class MainTest(unittest.TestCase):
         self.assertIn("none survived", report)
 
     def test_a_run_that_checked_none_of_the_mutants_fails_because_it_tested_nothing(self) -> None:
-        status, report = self.run_tool(RESULTS, ["strain.report.x_summary_line__mutmut_*"])
+        status, report = self.run_tool(RESULTS, ["mutant_strain.report.x_summary_line__mutmut_*"])
         self.assertEqual(status, 1)
         self.assertIn("0 of 1 mutant of the changed functions was checked", report)
 
     def test_changed_functions_that_hold_nothing_to_mutate_pass(self) -> None:
-        status, report = self.run_tool(RESULTS, ["strain.version.x_version__mutmut_*"])
+        status, report = self.run_tool(RESULTS, ["mutant_strain.version.x_version__mutmut_*"])
         self.assertEqual(status, 0)
         self.assertIn("nothing to mutate", report)
 

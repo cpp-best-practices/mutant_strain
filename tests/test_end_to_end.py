@@ -10,14 +10,14 @@ from unittest import mock
 from collections.abc import Callable
 from pathlib import Path
 
-from strain import cppcheck_engine, tree_sitter_engine
-from strain.cli import main
-from strain.console import Console
-from strain.mutators import Engine
-from strain.coverage import LineCoverage
-from strain.results import MutantResult, MutantState
-from strain.runner import Runner, RunOptions, StrainError, run
-from strain.version import describe
+from mutant_strain import cppcheck_engine, tree_sitter_engine
+from mutant_strain.cli import main
+from mutant_strain.console import Console
+from mutant_strain.mutators import Engine
+from mutant_strain.coverage import LineCoverage
+from mutant_strain.results import MutantResult, MutantState
+from mutant_strain.runner import Runner, RunOptions, RunError, run
+from mutant_strain.version import describe
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample_project"
 TOOLS = ("cmake", "ctest", "g++", "gcov", "git")
@@ -40,7 +40,7 @@ def configure_project(
     run_checked("git", "init", "-q", cwd=root)
     run_checked("git", "add", ".", cwd=root)
     run_checked(
-        "git", "-c", "user.name=strain", "-c", "user.email=strain@example.com", "commit", "-qm", "fixture", cwd=root
+        "git", "-c", "user.name=tester", "-c", "user.email=tester@example.com", "commit", "-qm", "fixture", cwd=root
     )
     run_checked(
         "cmake",
@@ -146,7 +146,7 @@ int main()
   return 0;
 }
 """
-# The sum is only there to be passed to a call that strain.toml names as arid; the difference is the result.
+# The sum is only there to be passed to a call that mutant_strain.toml names as arid; the difference is the result.
 ARID_CALL_BESIDE_OTHER_CODE = "\nint difference(int a, int b) { static_cast<void>(offset(a + b)); return a - b; }\n"
 # What a test program keeps beside its sources: code that checks, which no target lists as a source.
 CHECKS_HEADER = """#ifndef CHECKS_HPP
@@ -251,7 +251,7 @@ add_test(NAME drives_helper COMMAND driver $<TARGET_FILE:helper>)
 """
 
 
-def run_strain(*argv: str) -> tuple[int, str, str]:
+def run_cli(*argv: str) -> tuple[int, str, str]:
     stdout = io.StringIO()
     stderr = io.StringIO()
     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
@@ -289,7 +289,7 @@ class EndToEndTest(unittest.TestCase):
     def test_single_test_run(self) -> None:
         configure_project(self.root, self.build_dir)
 
-        exit_code, stdout, _ = run_strain(
+        exit_code, stdout, _ = run_cli(
             "--build-dir",
             str(self.build_dir),
             "--report-dir",
@@ -338,7 +338,7 @@ class EndToEndTest(unittest.TestCase):
     def assert_parsing_engine_skips_declarators(self, engine: str) -> None:
         configure_project(self.root, self.build_dir)
 
-        exit_code, stdout, _ = run_strain(
+        exit_code, stdout, _ = run_cli(
             "--build-dir",
             str(self.build_dir),
             "--report-dir",
@@ -362,10 +362,10 @@ class EndToEndTest(unittest.TestCase):
         self.assert_parsing_engine_skips_declarators("cppcheck")
 
     def assert_test_code_is_not_mutated(self, engine: str) -> None:
-        (self.root / "strain.toml").unlink()
+        (self.root / "mutant_strain.toml").unlink()
         configure_project(self.root, self.build_dir)
 
-        exit_code, stdout, _ = run_strain(
+        exit_code, stdout, _ = run_cli(
             "--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir), "--engine", engine
         )
 
@@ -377,7 +377,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("· test code of other_tests, not mutated: tests/other_tests.cpp", stdout)
 
     def assert_a_header_of_the_test_program_is_not_mutated(self, generator: str) -> None:
-        (self.root / "strain.toml").unlink()
+        (self.root / "mutant_strain.toml").unlink()
         (self.root / "tests" / "checks.hpp").write_text(CHECKS_HEADER)
         tests = self.root / "tests" / "sample_tests.cpp"
         tests.write_text(
@@ -416,11 +416,11 @@ class EndToEndTest(unittest.TestCase):
                 self.assertEqual(exit_code, 0, stdout + stderr)
                 self.assertIn("third_party/tiny/tiny.cpp: 2 mutants on 2 lines", stdout)
                 self.assertEqual(stderr.count("2 of 2 mutants are in third_party, which looks like bundled"), 1, stderr)
-                self.assertIn('add "third_party/**" to exclude in strain.toml', stderr)
+                self.assertIn('add "third_party/**" to exclude in mutant_strain.toml', stderr)
 
     def test_a_folder_named_as_the_projects_own_is_mutated_without_the_warning(self) -> None:
         self.bundle_a_library()
-        config = self.root / "strain.toml"
+        config = self.root / "mutant_strain.toml"
         config.write_text(config.read_text() + 'not_vendored = ["third_party/**"]\n')
         configure_project(self.root, self.build_dir)
 
@@ -437,14 +437,14 @@ class EndToEndTest(unittest.TestCase):
 
     def run_tool_tests(self, pattern: str, *options: str) -> tuple[int, str, str]:
         directories = ("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir))
-        return run_strain(*directories, "-R", pattern, "--engine", "lexer", *options)
+        return run_cli(*directories, "-R", pattern, "--engine", "lexer", *options)
 
     def test_the_run_says_that_it_sets_aside_the_sources_of_a_program_that_a_test_starts(self) -> None:
         self.add_a_tool_that_tests_start()
         configure_project(self.root, self.build_dir)
         for strategy in ("per-test", "per-mutant"):
             with self.subTest(strategy=strategy):
-                exit_code, stdout, stderr = run_strain(
+                exit_code, stdout, stderr = run_cli(
                     "--build-dir",
                     str(self.build_dir),
                     "--report-dir",
@@ -462,9 +462,9 @@ class EndToEndTest(unittest.TestCase):
                 report = json.loads((self.report_dir / "report.json").read_text())
                 self.assertEqual(list(report["files"]), ["src/sample.cpp"])
 
-    def test_strain_toml_names_the_sources_of_a_program_that_are_not_test_code(self) -> None:
+    def test_the_settings_name_the_sources_of_a_program_that_are_not_test_code(self) -> None:
         self.add_a_tool_that_tests_start()
-        (self.root / "strain.toml").write_text('exclude = ["tests/**"]\nnot_test_code = ["src/tool.*"]\n')
+        (self.root / "mutant_strain.toml").write_text('exclude = ["tests/**"]\nnot_test_code = ["src/tool.*"]\n')
         configure_project(self.root, self.build_dir)
 
         exit_code, stdout, stderr = self.run_tool_tests(r"^tool\.adds$")
@@ -504,7 +504,7 @@ class EndToEndTest(unittest.TestCase):
         configure_project(self.root, self.build_dir)
 
     def run_sample_tests(self, engine: str, *more: str) -> tuple[int, str, str]:
-        return run_strain(
+        return run_cli(
             "--build-dir",
             str(self.build_dir),
             "--report-dir",
@@ -540,7 +540,7 @@ class EndToEndTest(unittest.TestCase):
     def test_per_test_strategy_combines_results(self) -> None:
         configure_project(self.root, self.build_dir)
 
-        exit_code, stdout, _ = run_strain(
+        exit_code, stdout, _ = run_cli(
             *("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir), "--strategy", "per-test")
         )
 
@@ -559,7 +559,7 @@ class EndToEndTest(unittest.TestCase):
         configure_project(self.root, self.build_dir)
         for strategy in (("--strategy", "per-test", "--skip-killed"), ("--strategy", "per-mutant")):
             with self.subTest(strategy=strategy):
-                exit_code, stdout, _ = run_strain(
+                exit_code, stdout, _ = run_cli(
                     "--build-dir",
                     str(self.build_dir),
                     "--report-dir",
@@ -583,7 +583,7 @@ class EndToEndTest(unittest.TestCase):
         return [event for event in map(json.loads, lines) if event["event"] == "mutant"]
 
     def run_per_mutant(self, *argv: str) -> tuple[int, str, str]:
-        return run_strain(
+        return run_cli(
             "--build-dir",
             str(self.build_dir),
             "--report-dir",
@@ -682,9 +682,7 @@ class EndToEndTest(unittest.TestCase):
     def test_jobs_cannot_be_combined_with_the_per_test_strategy(self) -> None:
         configure_project(self.root, self.build_dir)
 
-        exit_code, _, stderr = run_strain(
-            *("--build-dir", str(self.build_dir), "--strategy", "per-test", "--jobs", "2")
-        )
+        exit_code, _, stderr = run_cli(*("--build-dir", str(self.build_dir), "--strategy", "per-test", "--jobs", "2"))
 
         self.assertEqual(exit_code, 2)
         self.assertIn("--strategy per-test gives each test a build of its own; leave one of them out", stderr)
@@ -736,7 +734,7 @@ class EndToEndTest(unittest.TestCase):
         header.write_text(header.read_text().replace("#endif", "int difference(int a, int b);\n#endif"))
         tests = self.root / "tests" / "sample_tests.cpp"
         tests.write_text(tests.read_text().replace("  return 0;", "  return difference(5, 3) == 2 ? 0 : 1;"))
-        (self.root / "strain.toml").write_text('exclude = ["tests/**"]\narid = ["offset"]\n')
+        (self.root / "mutant_strain.toml").write_text('exclude = ["tests/**"]\narid = ["offset"]\n')
         configure_project(self.root, self.build_dir)
 
         exit_code, stdout, _ = self.run_sample_tests("lexer")
@@ -752,7 +750,7 @@ class EndToEndTest(unittest.TestCase):
         configure_project(self.root, self.build_dir)
         for strategy in ("per-test", "per-mutant"):
             with self.subTest(strategy=strategy):
-                exit_code, stdout, stderr = run_strain(
+                exit_code, stdout, stderr = run_cli(
                     "--build-dir",
                     str(self.build_dir),
                     "--report-dir",
@@ -790,9 +788,9 @@ class EndToEndTest(unittest.TestCase):
         run_checked(
             "git",
             "-c",
-            "user.name=strain",
+            "user.name=tester",
             "-c",
-            "user.email=strain@example.com",
+            "user.email=tester@example.com",
             "commit",
             "-q",
             "--allow-empty",
@@ -809,7 +807,7 @@ class EndToEndTest(unittest.TestCase):
         configure_project(self.root, self.build_dir)
         self.run_sample_tests("lexer")
 
-        _, stdout, _ = run_strain(
+        _, stdout, _ = run_cli(
             "--build-dir",
             str(self.build_dir),
             "--report-dir",
@@ -828,7 +826,7 @@ class EndToEndTest(unittest.TestCase):
     def test_json_ui_prints_only_events(self) -> None:
         configure_project(self.root, self.build_dir)
 
-        exit_code, stdout, _ = run_strain(
+        exit_code, stdout, _ = run_cli(
             "--build-dir",
             str(self.build_dir),
             "--report-dir",
@@ -846,7 +844,7 @@ class EndToEndTest(unittest.TestCase):
     def test_missing_safety_nets_abort_the_run(self) -> None:
         configure_project(self.root, self.build_dir, cxx_flags="--coverage -fsanitize=address,undefined")
 
-        exit_code, _, stderr = run_strain("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir))
+        exit_code, _, stderr = run_cli("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir))
 
         self.assertEqual(exit_code, 2)
         self.assertIn("stdlib_assertions", stderr)
@@ -858,8 +856,8 @@ class EndToEndTest(unittest.TestCase):
         configure_project(self.root, self.build_dir, cxx_flags="--coverage -fsanitize=address,undefined")
         console = LiveConsole()
 
-        with mock.patch("strain.runner.create_console", return_value=console):
-            with self.assertRaisesRegex(StrainError, "stdlib_assertions"):
+        with mock.patch("mutant_strain.runner.create_console", return_value=console):
+            with self.assertRaisesRegex(RunError, "stdlib_assertions"):
                 run(RunOptions(build_dir=self.build_dir, report_dir=self.report_dir), io.StringIO(), io.StringIO())
 
         self.assertFalse(console.took_over)
@@ -868,7 +866,7 @@ class EndToEndTest(unittest.TestCase):
     def test_release_build_is_refused_because_ndebug_removes_assertions(self) -> None:
         configure_project(self.root, self.build_dir, build_type="Release")
 
-        exit_code, _, stderr = run_strain("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir))
+        exit_code, _, stderr = run_cli("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir))
 
         self.assertEqual(exit_code, 2)
         self.assertIn("error:", stderr)
@@ -884,7 +882,7 @@ class EndToEndTest(unittest.TestCase):
             linker_flags="-fsanitize=address,undefined",
         )
 
-        exit_code, _, stderr = run_strain(
+        exit_code, _, stderr = run_cli(
             "--build-dir",
             str(self.build_dir),
             "--report-dir",
@@ -918,7 +916,7 @@ class EndToEndTest(unittest.TestCase):
 
         for strategy in ("per-test", "per-mutant"):
             with self.subTest(strategy=strategy):
-                exit_code, stdout, _ = run_strain(
+                exit_code, stdout, _ = run_cli(
                     *("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir)),
                     *("-R", "^drives_helper$", "--strategy", strategy),
                 )
@@ -973,7 +971,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual((self.root / "src" / "sample.cpp").read_bytes(), self.original_source)
 
     def run_since(self, ref: str) -> tuple[int, str, str]:
-        return run_strain(
+        return run_cli(
             "--build-dir",
             str(self.build_dir),
             "--report-dir",
@@ -1022,7 +1020,7 @@ class EndToEndTest(unittest.TestCase):
         (self.root / "tests" / "other_tests.cpp").write_text("int main() { return 0; }\n")
         configure_project(self.root, self.build_dir)
 
-        exit_code, stdout, _ = run_strain(
+        exit_code, stdout, _ = run_cli(
             *("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir)),
             *("-R", "^sample_tests$", "--engine", "lexer"),
         )
@@ -1073,7 +1071,7 @@ class EndToEndTest(unittest.TestCase):
 
         for strategy in ("per-test", "per-mutant"):
             with self.subTest(strategy=strategy):
-                exit_code, stdout, _ = run_strain(
+                exit_code, stdout, _ = run_cli(
                     *("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir)),
                     *("-R", "^sample_tests$", "--engine", "lexer", "--compile-time", "--strategy", strategy),
                 )
@@ -1120,7 +1118,7 @@ class EndToEndTest(unittest.TestCase):
 
         for strategy in ("per-test", "per-mutant"):
             with self.subTest(strategy=strategy):
-                exit_code, stdout, stderr = run_strain(
+                exit_code, stdout, stderr = run_cli(
                     *("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir)),
                     *("-R", "^sample_tests$", "--engine", "lexer", "--compile-time", "--strategy", strategy),
                 )
@@ -1144,7 +1142,7 @@ class EndToEndTest(unittest.TestCase):
         run_checked("cmake", "-S", self.root, "-B", self.build_dir, cwd=self.root)
 
         with mock.patch.dict("os.environ", {"GIT_CEILING_DIRECTORIES": str(self.tmp)}):
-            exit_code, _, stderr = run_strain("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir))
+            exit_code, _, stderr = run_cli("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir))
 
         self.assertEqual(exit_code, 2)
         self.assertIn(f"{self.root.resolve()} is not a git repository", stderr)
@@ -1155,7 +1153,7 @@ class EndToEndTest(unittest.TestCase):
         configure_project(self.root, self.build_dir)
         (self.root / "src" / "sample.cpp").write_text("// local edit\n")
 
-        exit_code, _, stderr = run_strain("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir))
+        exit_code, _, stderr = run_cli("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir))
 
         self.assertEqual(exit_code, 2)
         self.assertIn("clean working tree", stderr)
@@ -1192,7 +1190,7 @@ class CProjectTest(unittest.TestCase):
         run_checked("git", "init", "-q", cwd=self.root)
         run_checked("git", "add", ".", cwd=self.root)
         run_checked(
-            "git", "-c", "user.name=strain", "-c", "user.email=strain@example.com", "commit", "-qm", "c", cwd=self.root
+            "git", "-c", "user.name=tester", "-c", "user.email=tester@example.com", "commit", "-qm", "c", cwd=self.root
         )
 
     def tearDown(self) -> None:
@@ -1211,7 +1209,7 @@ class CProjectTest(unittest.TestCase):
             cwd=self.root,
         )
         run_checked("cmake", "--build", self.build_dir, cwd=self.root)
-        return run_strain(
+        return run_cli(
             "--build-dir",
             str(self.build_dir),
             "--report-dir",
@@ -1267,19 +1265,19 @@ class CompileTimeProjectTest(unittest.TestCase):
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
-    def run_strain(self, *options: str) -> tuple[int, str, str]:
+    def run_cli(self, *options: str) -> tuple[int, str, str]:
         report = str(Path(self._tmp.name) / "report")
-        return run_strain("--build-dir", str(self.build_dir), "--report-dir", report, "--engine", "lexer", *options)
+        return run_cli("--build-dir", str(self.build_dir), "--report-dir", report, "--engine", "lexer", *options)
 
     def test_a_run_that_mutates_nothing_says_what_only_the_compiler_evaluates(self) -> None:
-        exit_code, stdout, stderr = self.run_strain()
+        exit_code, stdout, stderr = self.run_cli()
 
         self.assertEqual(exit_code, 2, stdout + stderr)
         self.assertIn("no mutant was generated for any test", stderr)
         self.assertIn("1 line not mutated: evaluated at compile time only; mutate them with --compile-time", stderr)
 
     def test_its_mutants_are_killed_at_compile_time(self) -> None:
-        exit_code, stdout, stderr = self.run_strain("--compile-time")
+        exit_code, stdout, stderr = self.run_cli("--compile-time")
 
         self.assertEqual(exit_code, 0, stdout + stderr)
         self.assertRegex(stdout, r"killed_at_compile_time +include/twice\.hpp:4:\d+ \[aor\] `\*` → `/`")

@@ -133,7 +133,7 @@ class Console:
         print(f"{NAME}: {paint('warning:', BOLD + YELLOW, self.err_color)} {message}", file=self.err, flush=True)
 
     def run(self, work: Callable[[], int]) -> int:
-        """Runs the whole of strain's `work`; the live TUI overrides this to run it beside the TUI."""
+        """Runs the whole of `work`; the live TUI overrides this to run it beside the TUI."""
         return work()
 
     # Progress hooks for the live TUI; plain console output shows the same progress as lines.

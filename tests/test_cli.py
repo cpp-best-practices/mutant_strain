@@ -5,12 +5,12 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from strain.cli import build_parser, options_from_arguments
-from strain.console import UiMode
-from strain.estimate import Order
-from strain.mutators import Engine
-from strain.runner import RunOptions, Strategy
-from strain.safety_nets import Level
+from mutant_strain.cli import build_parser, options_from_arguments
+from mutant_strain.console import UiMode
+from mutant_strain.estimate import Order
+from mutant_strain.mutators import Engine
+from mutant_strain.runner import RunOptions, Strategy
+from mutant_strain.safety_nets import Level
 
 
 class ParserTest(unittest.TestCase):
@@ -44,7 +44,7 @@ def parse(*argv: str) -> RunOptions:
 
 EVERY_OPTION = (
     "--build-dir",
-    "build-strain",
+    "build-mutation",
     "-R",
     "parser",
     "-E",
@@ -95,11 +95,11 @@ class RunOptionsTest(unittest.TestCase):
         self.assertFalse(options.show_all)
         self.assertIs(options.engine, Engine.AUTO)
         self.assertIs(options.ui, UiMode.AUTO)
-        self.assertEqual(options.report_dir, Path("strain-report"))
+        self.assertEqual(options.report_dir, Path("mutant_strain-report"))
 
     def test_every_option(self) -> None:
         options = parse(*EVERY_OPTION)
-        self.assertEqual(options.build_dir, Path("build-strain"))
+        self.assertEqual(options.build_dir, Path("build-mutation"))
         self.assertEqual((options.include, options.exclude, options.since), ("parser", "slow", "main"))
         self.assertTrue(options.skip_killed)
         self.assertIs(options.strategy, Strategy.PER_TEST)

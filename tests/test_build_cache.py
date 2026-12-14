@@ -3,8 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from strain.build_cache import CACHE_DIRECTORY, BuildFailureCache, cache_path
-from strain.mutators import Mutant
+from mutant_strain.build_cache import CACHE_DIRECTORY, BuildFailureCache, cache_path
+from mutant_strain.mutators import Mutant
 
 BROKEN = Mutant("src/a.cpp", 3, 5, 40, "aor", "*", "/")
 SAME_ID_ELSEWHERE = Mutant("src/b.cpp", 3, 5, 40, "aor", "*", "/")

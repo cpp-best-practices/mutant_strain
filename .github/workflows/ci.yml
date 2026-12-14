@@ -26,7 +26,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
 
-      - name: Install strain
+      - name: Install mutant_strain
         run: |
           python -m pip install --require-hashes -r requirements-ci.txt
           python -m pip install --no-deps --no-build-isolation -e .
@@ -46,7 +46,7 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Install strain
+      - name: Install mutant_strain
         run: |
           python -m pip install --require-hashes -r requirements-ci.txt
           python -m pip install --no-deps --no-build-isolation -e .
@@ -71,7 +71,7 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Install strain and atheris
+      - name: Install mutant_strain and atheris
         run: |
           python -m pip install --require-hashes -r requirements-ci.txt
           python -m pip install --require-hashes -r requirements-fuzz.txt
@@ -95,7 +95,7 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Install strain and mutmut
+      - name: Install mutant_strain and mutmut
         run: |
           python -m pip install --require-hashes -r requirements-ci.txt
           python -m pip install --no-deps --no-build-isolation -e .
@@ -204,7 +204,7 @@ jobs:
         run: python -m pip install --require-hashes -r requirements-ci.txt
 
       - name: Limit function length
-        run: lizard --length 30 --warnings_only strain tests fuzz
+        run: lizard --length 30 --warnings_only mutant_strain tests fuzz
 
   copy-paste-detection:
     name: copy-paste detection
@@ -219,7 +219,7 @@ jobs:
           node-version: "lts/*"
 
       - name: Detect duplicated code
-        run: npx --yes jscpd@4 --threshold 1 --format python --reporters console --gitignore strain tests fuzz
+        run: npx --yes jscpd@4 --threshold 1 --format python --reporters console --gitignore mutant_strain tests fuzz
 
   schema-validation:
     name: schema validation
@@ -344,5 +344,5 @@ jobs:
       - name: Install project_validator
         run: python -m pip install ./validator
 
-      - name: Validate strain against C++ Best Practices
+      - name: Validate mutant_strain against C++ Best Practices
         run: python -m project_validator --strict --exclude tests/fixtures --exclude validator .

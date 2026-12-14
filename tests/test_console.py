@@ -4,7 +4,7 @@ import os
 import unittest
 from unittest import mock
 
-from strain.console import (
+from mutant_strain.console import (
     CLEAR_LINE,
     RESET,
     STATE_WIDTH,
@@ -16,7 +16,7 @@ from strain.console import (
     score_style,
     wants_color,
 )
-from strain.results import MutantState
+from mutant_strain.results import MutantState
 
 
 class TerminalBuffer(io.StringIO):
@@ -118,7 +118,7 @@ class CreateConsoleTest(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec("textual"), "the TUI needs Textual")
     def test_live_mode_on_a_terminal_uses_the_tui(self) -> None:
-        from strain.tui import TuiConsole
+        from mutant_strain.tui import TuiConsole
 
         self.assertIsInstance(create_console(TerminalBuffer(), io.StringIO(), UiMode.LIVE), TuiConsole)
 

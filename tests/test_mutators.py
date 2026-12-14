@@ -1,6 +1,6 @@
 import unittest
 
-from strain.mutators import Mutant, Suppressions, apply_mutant, generate_mutants, suppressions
+from mutant_strain.mutators import Mutant, Suppressions, apply_mutant, generate_mutants, suppressions
 
 
 def summary(source: str) -> list[tuple[str, str, str]]:

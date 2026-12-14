@@ -1,7 +1,7 @@
 import unittest
 
-from strain.compile_time import compile_time_only_lines, constexpr_function_lines, is_constant_evaluation_failure
-from strain.coverage import FileCoverage, LineCoverage
+from mutant_strain.compile_time import compile_time_only_lines, constexpr_function_lines, is_constant_evaluation_failure
+from mutant_strain.coverage import FileCoverage, LineCoverage
 
 SOURCE = """#include "sample.hpp"
 

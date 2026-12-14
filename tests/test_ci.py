@@ -76,14 +76,14 @@ def steps(job: str) -> list[str]:
 
 
 class ReadmeCiRecipeTest(unittest.TestCase):
-    """The documented job must fail when strain does, even though its output goes through a pipe."""
+    """The documented job must fail when mutant_strain does, even though its output goes through a pipe."""
 
-    def test_the_strain_step_pipes_its_output_with_pipefail(self) -> None:
-        [step] = [step for step in steps(readme_ci_job()) if "strain run" in step]
+    def test_the_step_that_runs_it_pipes_its_output_with_pipefail(self) -> None:
+        [step] = [step for step in steps(readme_ci_job()) if "mutant_strain run" in step]
         self.assertIn("| tee", step)
         self.assertRegex(step, r"(?m)^        shell: bash\b")
 
-    def test_the_reports_are_kept_when_strain_fails(self) -> None:
+    def test_the_reports_are_kept_when_the_run_fails(self) -> None:
         job = readme_ci_job()
         for marker in ("GITHUB_STEP_SUMMARY", "upload-artifact"):
             [step] = [step for step in steps(job) if marker in step]
@@ -196,10 +196,10 @@ class ProjectValidatorFindingsTest(unittest.TestCase):
         self.assertLessEqual(folders, set(pyproject()["tool"]["mypy"]["files"]))
 
     def test_coverage_is_measured_on_the_tools_too(self) -> None:
-        self.assertLessEqual({"strain", "tools"}, set(pyproject()["tool"]["coverage"]["run"]["source"]))
+        self.assertLessEqual({"mutant_strain", "tools"}, set(pyproject()["tool"]["coverage"]["run"]["source"]))
 
     def test_every_type_check_suppression_says_why(self) -> None:
-        sources = sorted(path for folder in ("strain", "fuzz", "tools") for path in (ROOT / folder).glob("*.py"))
+        sources = sorted(path for folder in ("mutant_strain", "fuzz", "tools") for path in (ROOT / folder).glob("*.py"))
         self.assertEqual([each for source in sources for each in unexplained_suppressions(source)], [])
 
     def test_ci_validates_the_files_that_have_a_published_schema(self) -> None:

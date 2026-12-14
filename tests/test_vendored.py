@@ -1,6 +1,6 @@
 import unittest
 
-from strain.vendored import bundled_folder, count_by_bundled_folder, warning
+from mutant_strain.vendored import bundled_folder, count_by_bundled_folder, warning
 
 
 class BundledFolderTest(unittest.TestCase):
@@ -64,13 +64,13 @@ class WarningTest(unittest.TestCase):
         self.assertIn(
             "413 of 1663 mutants are in test/googletest-1.16.0, which looks like bundled third-party code", text
         )
-        self.assertIn('add "test/googletest-1.16.0/**" to exclude in strain.toml', text)
+        self.assertIn('add "test/googletest-1.16.0/**" to exclude in mutant_strain.toml', text)
         self.assertIn("not_vendored", text)
 
     def test_it_ends_with_what_to_do_when_the_folder_is_the_projects_own_code(self) -> None:
         self.assertTrue(
             warning("vendor", 1, 4).endswith(
-                'add "vendor/**" to exclude in strain.toml; if it is this project\'s own code, name it under '
+                'add "vendor/**" to exclude in mutant_strain.toml; if it is this project\'s own code, name it under '
                 "not_vendored instead"
             )
         )

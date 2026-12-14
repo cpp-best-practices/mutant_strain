@@ -4,20 +4,20 @@ Build and test: `pip install -e '.[ui]' pytest setuptools && pytest` (the README
 
 ## Changing the `--ui live` TUI
 
-The TUI is a Textual app in `strain/tui.py`, drawn from the `LiveState` in `strain/live_state.py`
+The TUI is a Textual app in `mutant_strain/tui.py`, drawn from the `LiveState` in `mutant_strain/live_state.py`
 that the runner's console hooks update from the runner's thread. Textual is the optional `ui` extra:
 without it, `--ui live` prints plain output. Keep it that way; don't add a second, hand-drawn TUI.
 
 The Pilot tests in `tests/test_tui.py` press keys and click headlessly. They can't tell you whether the
-layout reads well, so look at the TUI before you commit any change to `strain/tui.py`,
-`strain/live_state.py` or `strain/console.py`:
+layout reads well, so look at the TUI before you commit any change to `mutant_strain/tui.py`,
+`mutant_strain/live_state.py` or `mutant_strain/console.py`:
 
 1. `pip install -e '.[ui-snapshot]'` (adds `textual`, `pyte` and `pillow`).
 2. Configure a copy of the fixture as a git repository with a coverage build (mutant_strain refuses a folder
    without `CMakeCache.txt`), using the flags from `configure_project` in `tests/test_end_to_end.py`:
    ```sh
    demo=build/ui-demo && rm -rf $demo && mkdir -p $demo && cp -r tests/fixtures/sample_project $demo/project
-   git -C $demo/project init -q && git -C $demo/project add . && git -C $demo/project -c user.name=strain -c user.email=strain@example.com commit -qm fixture
+   git -C $demo/project init -q && git -C $demo/project add . && git -C $demo/project -c user.name=tester -c user.email=tester@example.com commit -qm fixture
    cmake -S $demo/project -B $demo/build -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
      "-DCMAKE_CXX_FLAGS=--coverage -fsanitize=address,undefined -fno-omit-frame-pointer -D_GLIBCXX_ASSERTIONS -ftrivial-auto-var-init=pattern" \
      "-DCMAKE_EXE_LINKER_FLAGS=--coverage -fsanitize=address,undefined"

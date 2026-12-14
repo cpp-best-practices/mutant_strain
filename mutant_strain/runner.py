@@ -103,6 +103,10 @@ from .safety_nets import (
 )
 from .version import describe
 
+# Where the reports go unless a run says otherwise, and where a run keeps, in the build folder, what it needs to
+# put the sources back.
+REPORT_DIRECTORY = f"{NAME}-report"
+JOURNAL_DIRECTORY = f"{NAME}-journal"
 BASELINE_TIMEOUT_SECONDS = 600.0
 MINIMUM_TIMEOUT_SECONDS = 10.0
 TIMEOUT_FACTOR = 3.0
@@ -118,7 +122,7 @@ def needs_git(problem: str, remedy: str) -> str:
     return f"{needed}. Run `{remedy}` there first" if remedy else needed
 
 
-class StrainError(Exception):
+class RunError(Exception):
     """A problem that stops the run before or between tests."""
 
 
@@ -148,7 +152,7 @@ class RunOptions:
     resume: bool = False
     show_all: bool = False
     ui: UiMode = UiMode.AUTO
-    report_dir: Path = Path("strain-report")
+    report_dir: Path = Path(REPORT_DIRECTORY)
     jobs: int = 1
 
 
@@ -169,10 +173,10 @@ def listed(names: Sequence[str]) -> str:
 
 def cmake_source_dir(build_dir: Path) -> Path:
     if not (build_dir / "CMakeCache.txt").is_file():
-        raise StrainError(f"{build_dir} is not a CMake build directory (no CMakeCache.txt)")
+        raise RunError(f"{build_dir} is not a CMake build directory (no CMakeCache.txt)")
     source_dir = read_cmake_cache(build_dir).get("CMAKE_HOME_DIRECTORY")
     if not source_dir:
-        raise StrainError(f"{build_dir / 'CMakeCache.txt'} does not name a source directory")
+        raise RunError(f"{build_dir / 'CMakeCache.txt'} does not name a source directory")
     return Path(source_dir).resolve()
 
 
@@ -290,7 +294,7 @@ class Runner:
         self.console = create_console(out, err, options.ui)
         self.build_dir = options.build_dir.resolve()
         self.source_dir = cmake_source_dir(self.build_dir)
-        journal = self.build_dir / "strain-journal"
+        journal = self.build_dir / JOURNAL_DIRECTORY
         self.build_clock = BuildClock(journal / "built")
         self.journal = Journal(journal, self.build_clock.make_newer_than_the_build)
         self.coverage = GcovCoverage(self.build_dir)
@@ -348,7 +352,7 @@ class Runner:
         if jobs == 1:
             return
         if self.options.strategy is not Strategy.PER_MUTANT:
-            raise StrainError(
+            raise RunError(
                 f"--jobs {jobs} runs the covering tests of a mutant together, and --strategy per-test gives each test "
                 "a build of its own; leave one of them out"
             )
@@ -372,7 +376,7 @@ class Runner:
         self.console.status(f"  {activity}…")
         start = time.monotonic()
         if not self.build():
-            raise StrainError(failure)
+            raise RunError(failure)
         self.console.step(f"{success} ({time.monotonic() - start:.1f}s)")
 
     def check(self) -> None:
@@ -383,9 +387,9 @@ class Runner:
             self.console.warn(f"restored {path} from an interrupted run")
         unusable = git.unusable(self.source_dir)
         if unusable is not None:
-            raise StrainError(needs_git(*unusable))
+            raise RunError(needs_git(*unusable))
         if not git.is_clean(self.source_dir):
-            raise StrainError(f"{NAME} needs a clean working tree: commit or stash the changes in {self.source_dir}")
+            raise RunError(f"{NAME} needs a clean working tree: commit or stash the changes in {self.source_dir}")
         self.console.step("working tree is clean")
         self.config = load_config(self.source_dir)
         self.console.step(self.describe_config())
@@ -443,7 +447,7 @@ class Runner:
         try:
             engine = resolve_engine(self.options.engine)
         except EngineError as error:
-            raise StrainError(f"{error}, or pass --engine lexer") from error
+            raise RunError(f"{error}, or pass --engine lexer") from error
         self.console.step(f"mutation engine: {engine}")
         return engine
 
@@ -518,7 +522,7 @@ class Runner:
         compiler = read_cxx_compiler(self.build_dir)
         problems = prerequisite_problems(commands, compiler, gcov_version_text(), version_text("cmake"))
         if problems:
-            raise StrainError("\n".join([*problems, "these prerequisites cannot be ignored; fix the build folder"]))
+            raise RunError("\n".join([*problems, "these prerequisites cannot be ignored; fix the build folder"]))
         self.console.step("coverage instrumentation is enabled and gcov matches the compiler")
 
     def safety_net_failures(self, commands: Sequence[CompileCommand]) -> dict[SafetyNet, str]:
@@ -538,7 +542,7 @@ class Runner:
             else:
                 self.console.note(f"safety net {failure.net} is missing but ignored by configuration")
         if errors:
-            raise StrainError("\n".join([*errors, "rebuild with the flags from the README or pass --safety-nets=warn"]))
+            raise RunError("\n".join([*errors, "rebuild with the flags from the README or pass --safety-nets=warn"]))
         present = [net for net in SafetyNet if net not in missing]
         self.console.safety_nets_checked(relaxed, present)
         if present:
@@ -606,7 +610,7 @@ class Runner:
         try:
             return operator_sites(self.engine, source.text)
         except EngineError as error:
-            raise StrainError(f"{source.relative}: {error}, or pass --engine lexer") from error
+            raise RunError(f"{source.relative}: {error}, or pass --engine lexer") from error
 
     def in_scope(self, source: SourceFile, lines: set[int]) -> set[int]:
         """`lines` restricted to the lines changed since `--since`, if given."""
@@ -708,7 +712,7 @@ class Runner:
         start = time.monotonic()
         # A program that the build runs writes its coverage data here, which shows that it ran. The data files beside
         # the objects cannot: they are there since the baseline, and their times do not change on every system.
-        with tempfile.TemporaryDirectory(prefix="strain-build-") as aside:
+        with tempfile.TemporaryDirectory(prefix=f"{NAME}-build-") as aside:
             failure = self.build_failure(planned, targets, label, written_below(Path(aside)))
             written = data_files_below(Path(aside).resolve())
         self.observe_build(planned.mutant.file, time.monotonic() - start)
@@ -829,7 +833,7 @@ class Runner:
             self.console.step(f"baseline passed in {baseline.duration:.2f}s; mutants time out after {timeout:.0f}s")
             return baseline.duration
         if self.options.strict:
-            raise StrainError(f"test {test} {problem}; excluded tests are fatal with --strict")
+            raise RunError(f"test {test} {problem}; excluded tests are fatal with --strict")
         self.console.warn(f"test {test} {problem}; excluding it")
         return None
 
@@ -908,7 +912,7 @@ class Runner:
         if self.coverage_verified:
             return
         if not any(self.is_project_source(path.resolve()) for path in coverage):
-            raise StrainError(no_coverage_data(test, self.project_commands()))
+            raise RunError(no_coverage_data(test, self.project_commands()))
         self.coverage_verified = True
         self.console.step("the tests write coverage data for project sources")
 
@@ -1243,7 +1247,7 @@ class Runner:
         """Without --since, a run that mutated nothing tested nothing, so it must not pass."""
         if combined or self.options.since is not None:
             return
-        raise StrainError(
+        raise RunError(
             "no mutant was generated for any test, so nothing was mutation tested; check that the tests pass, that "
             f"the build writes coverage data and that {CONFIG_FILE} does not exclude every source"
             + "".join(f". {note}" for note in self.compile_time_notes())
@@ -1280,7 +1284,7 @@ class Runner:
         self.prepare()
         tests = ctest.list_tests(self.build_dir, self.options.include, self.options.exclude)
         if not tests:
-            raise StrainError("no tests selected")
+            raise RunError("no tests selected")
         self.console.step(f"selected {plural(len(tests), 'test')}: {', '.join(tests)}")
         with EventLog(
             self.options.report_dir / "events.jsonl",

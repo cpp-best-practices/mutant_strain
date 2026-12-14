@@ -1,4 +1,4 @@
-# What CI installs besides strain, locked with hashes in requirements-ci.txt by
+# What CI installs besides mutant_strain, locked with hashes in requirements-ci.txt by
 #   pip-compile --generate-hashes --allow-unsafe --strip-extras requirements-ci.in
 # Validates .github/dependabot.yml against its published schema.
 check-jsonschema

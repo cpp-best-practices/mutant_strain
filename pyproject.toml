@@ -3,7 +3,7 @@ requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "mutant-strain"
+name = "mutant_strain"
 version = "0.1.0"
 description = "Mutation testing for C++ projects built with CMake and tested with CTest"
 readme = "README.md"
@@ -36,10 +36,10 @@ ui = ["textual>=8.2.8"]
 ui-snapshot = ["textual>=8.2.8", "pyte>=0.8.2", "pillow>=13.0.0"]
 
 [project.scripts]
-mutant_strain = "strain.cli:main"
+mutant_strain = "mutant_strain.cli:main"
 
 [tool.setuptools]
-packages = ["strain"]
+packages = ["mutant_strain"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -48,8 +48,9 @@ testpaths = ["tests"]
 line-length = 120
 
 [tool.ruff.lint]
-# Pyflakes and the pycodestyle errors, plus S, the flake8-bandit security lints. strain exists to run the build tools
-# it finds on PATH (cmake, ctest, gcov, git) with argument lists and no shell, which is all that S603 and S607 report.
+# Pyflakes and the pycodestyle errors, plus S, the flake8-bandit security lints. The package exists to run the build
+# tools it finds on PATH (cmake, ctest, gcov, git) with argument lists and no shell, which is all that S603 and S607
+# report.
 select = ["E4", "E7", "E9", "F", "S"]
 ignore = ["S603", "S607"]
 
@@ -58,18 +59,18 @@ ignore = ["S603", "S607"]
 
 [tool.coverage.run]
 branch = true
-source = ["strain", "tools"]
+source = ["mutant_strain", "tools"]
 
 [tool.coverage.report]
-# Statements and branches together. CI measured 90% when this was set: 93.5% of strain, and tools/ui_snapshot.py has
-# no tests. Raise it as the tests grow.
+# Statements and branches together. CI measured 90% when this was set: 93.5% of the package, and tools/ui_snapshot.py
+# has no tests. Raise it as the tests grow.
 # coverage rounds the total to `precision` before it compares, so without it 88.5% would pass a threshold of 89.
 fail_under = 89
 precision = 2
 
 [tool.mypy]
 strict = true
-files = ["strain", "tests", "fuzz", "tools"]
+files = ["mutant_strain", "tests", "fuzz", "tools"]
 exclude = ["^tests/fixtures/"]
 
 [[tool.mypy.overrides]]
@@ -88,7 +89,7 @@ module = ["atheris"]
 ignore_missing_imports = true
 
 [tool.mutmut]
-source_paths = ["strain/"]
+source_paths = ["mutant_strain/"]
 pytest_add_cli_args_test_selection = ["tests/"]
 also_copy = [
     ".github/",

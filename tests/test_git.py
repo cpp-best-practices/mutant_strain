@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import IO
 from unittest import mock
 
-from strain.git import parse_changed_lines, unusable
+from mutant_strain.git import parse_changed_lines, unusable
 
 DIFF = """\
 diff --git a/src/math.cpp b/src/math.cpp
@@ -81,7 +81,7 @@ class UnusableTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def git(self, *arguments: str) -> None:
-        identity = ("-c", "user.name=strain", "-c", "user.email=strain@example.com")
+        identity = ("-c", "user.name=tester", "-c", "user.email=tester@example.com")
         subprocess.run(["git", *identity, *arguments], cwd=self.root, check=True, capture_output=True)
 
     def test_a_folder_that_is_no_repository(self) -> None:

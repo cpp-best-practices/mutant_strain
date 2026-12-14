@@ -2,8 +2,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from strain.build import CompileCommand, CompilerIdentity
-from strain.prerequisites import (
+from mutant_strain.build import CompileCommand, CompilerIdentity
+from mutant_strain.prerequisites import (
     CMAKE_MISSING,
     GCOV_MISSING,
     SOURCE_BASED_COVERAGE,
@@ -99,7 +99,7 @@ class GcovProblemTest(unittest.TestCase):
 
 class GcovVersionTextTest(unittest.TestCase):
     def test_it_is_what_gcov_prints_when_asked_for_its_version(self) -> None:
-        with mock.patch("strain.prerequisites.version_text", return_value=GNU_GCOV) as version_text:
+        with mock.patch("mutant_strain.prerequisites.version_text", return_value=GNU_GCOV) as version_text:
             self.assertEqual(gcov_version_text(), GNU_GCOV)
         version_text.assert_called_once_with("gcov")
 

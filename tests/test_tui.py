@@ -5,10 +5,10 @@ import time
 import unittest
 from unittest import mock
 
-from strain.coverage import LineCoverage
-from strain.live_state import Tally
-from strain.mutators import Mutant
-from strain.results import MutantResult, MutantState, SurvivorKind
+from mutant_strain.coverage import LineCoverage
+from mutant_strain.live_state import Tally
+from mutant_strain.mutators import Mutant
+from mutant_strain.results import MutantResult, MutantState, SurvivorKind
 
 HAS_TEXTUAL = importlib.util.find_spec("textual") is not None
 if HAS_TEXTUAL:
@@ -17,8 +17,8 @@ if HAS_TEXTUAL:
     from rich.text import Text
     from textual.widgets import DataTable, Static, TabbedContent
 
-    from strain.safety_nets import Level, RelaxedSafetyNet, SafetyNet
-    from strain.tui import CodeView, MutationMap, RunHeader, StrainApp, TuiConsole, diff_view
+    from mutant_strain.safety_nets import Level, RelaxedSafetyNet, SafetyNet
+    from mutant_strain.tui import CodeView, MutationMap, RunHeader, LiveApp, TuiConsole, diff_view
 
 SOURCE = "int clamp(int a, int b)\n{\n    if (a < b)\n        return a;\n    return b;\n}\n"
 MUTANT = Mutant("src/clamp.cpp", 3, 11, SOURCE.index("<"), "ror", "<", "<=")
@@ -73,10 +73,10 @@ class DiffViewTest(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_TEXTUAL, "the TUI needs Textual")
-class StrainAppTest(unittest.IsolatedAsyncioTestCase):
+class LiveAppTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.console = make_console()
-        self.app = StrainApp(self.console)
+        self.app = LiveApp(self.console)
 
     async def settle(self, pilot: object) -> None:
         self.app.refresh_from_state()
@@ -378,7 +378,7 @@ LTO_ON = "fails for the whole build (CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON)"
 class SafetyNetViewTest(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
         self.console = make_console()
-        self.app = StrainApp(self.console)
+        self.app = LiveApp(self.console)
 
     def relax(self, *failures: "RelaxedSafetyNet") -> None:
         relaxed = {failure.net for failure in failures}

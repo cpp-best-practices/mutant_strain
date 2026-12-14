@@ -1,4 +1,4 @@
-"""What the build folder must provide before strain can mutation test at all; unlike safety nets, none can be ignored."""
+"""What the build folder must provide before a run can mutation test at all; unlike safety nets, none can be ignored."""
 
 import re
 from collections.abc import Sequence

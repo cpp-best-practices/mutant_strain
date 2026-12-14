@@ -4,9 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from strain.mutators import Mutant
-from strain.html_report import html_report
-from strain.report import (
+from mutant_strain.mutators import Mutant
+from mutant_strain.html_report import html_report
+from mutant_strain.report import (
     NOT_REACHED_HINT,
     EventLog,
     FileScore,
@@ -18,7 +18,7 @@ from strain.report import (
     source_excerpt,
     summary_line,
 )
-from strain.results import MutantResult, MutantState, SurvivorKind, combine
+from mutant_strain.results import MutantResult, MutantState, SurvivorKind, combine
 
 LESS = Mutant(file="src/math.cpp", line=4, column=9, offset=30, operator="ror", original="<", replacement="<=")
 PLUS = Mutant(file="src/math.cpp", line=9, column=12, offset=90, operator="aor", original="+", replacement="-")

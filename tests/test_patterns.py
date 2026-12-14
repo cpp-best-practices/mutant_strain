@@ -1,7 +1,7 @@
 import unittest
 
-from strain.mutators import Mutant
-from strain.patterns import (
+from mutant_strain.mutators import Mutant
+from mutant_strain.patterns import (
     AND_TO_OR,
     BOUNDARY,
     find_hotspots,
@@ -9,7 +9,7 @@ from strain.patterns import (
     pattern_lines,
     patterns_json,
 )
-from strain.results import CombinedResult, MutantState, SurvivorKind
+from mutant_strain.results import CombinedResult, MutantState, SurvivorKind
 
 
 def entry(

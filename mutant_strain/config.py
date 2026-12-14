@@ -1,4 +1,4 @@
-"""`strain.toml`, read from the root of the source tree."""
+"""The settings of a project, read from a file in the root of its source tree."""
 
 import fnmatch
 import tomllib
@@ -7,7 +7,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-CONFIG_FILE = "strain.toml"
+from . import NAME
+
+CONFIG_FILE = f"{NAME}.toml"
 KNOWN_KEYS = frozenset({"exclude", "not_test_code", "not_vendored", "arid", "safety_nets", "ignore"})
 
 

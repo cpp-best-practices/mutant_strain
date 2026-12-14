@@ -1,4 +1,4 @@
-"""Which mutant_strain this is: its version, and the commit it came from when that is known.
+"""Which copy of the program this is: its version, and the commit it came from when that is known.
 
 The package is installed from git as often as from a release, and two such copies share a version number, so a bug
 report or a log needs the commit as well.
@@ -11,7 +11,6 @@ from pathlib import Path
 
 from . import NAME
 
-DISTRIBUTION = "mutant-strain"
 # How pip names the record of where it installed a package from.
 INSTALL_RECORD = "direct_url.json"
 COMMIT_LENGTH = 7
@@ -19,7 +18,7 @@ COMMIT_LENGTH = 7
 
 def package_version() -> str:
     try:
-        return metadata.version(DISTRIBUTION)
+        return metadata.version(NAME)
     except metadata.PackageNotFoundError:
         return "unknown"
 
@@ -27,7 +26,7 @@ def package_version() -> str:
 def recorded_install() -> str | None:
     """What pip recorded about where it installed the package from; None when it recorded nothing."""
     try:
-        return metadata.distribution(DISTRIBUTION).read_text(INSTALL_RECORD)
+        return metadata.distribution(NAME).read_text(INSTALL_RECORD)
     except metadata.PackageNotFoundError:
         return None
 
@@ -61,6 +60,6 @@ def checkout_commit(package: Path) -> str | None:
 
 
 def describe() -> str:
-    """`mutant_strain 0.1.0 (e18941d)`, or without the commit when the package came from a release."""
+    """The name, the version and the commit, as in `name 0.1.0 (e18941d)`; no commit when the package came from a release."""
     commit = installed_commit(recorded_install()) or checkout_commit(Path(__file__).resolve().parent)
     return f"{NAME} {package_version()}" + ("" if commit is None else f" ({commit})")

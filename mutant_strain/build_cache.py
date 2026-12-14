@@ -11,9 +11,10 @@ import os
 from collections.abc import Mapping
 from pathlib import Path
 
+from . import NAME
 from .mutators import Mutant
 
-CACHE_DIRECTORY = "strain-cache"
+CACHE_DIRECTORY = f"{NAME}-cache"
 FORMAT_VERSION = 2
 FINGERPRINT_LENGTH = 16
 # One section of the file for each outcome a build can give without a test running, in the order of the

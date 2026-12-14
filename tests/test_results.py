@@ -1,7 +1,7 @@
 import unittest
 
-from strain.ctest import RunResult
-from strain.results import MutantState, baseline_problem, classify_run, mutation_score
+from mutant_strain.ctest import RunResult
+from mutant_strain.results import MutantState, baseline_problem, classify_run, mutation_score
 
 ASAN_REPORT = "==1==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x602000000014\n"
 UBSAN_REPORT = "math.cpp:4:12: runtime error: signed integer overflow: 2147483647 + 1\n"

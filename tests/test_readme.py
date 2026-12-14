@@ -7,9 +7,9 @@ import unittest
 from pathlib import Path
 from types import ModuleType
 
-from strain.config import KNOWN_KEYS
-from strain.results import SCORED_STATES, MutantState
-from strain.safety_nets import DEFAULT_LEVELS, SafetyNet
+from mutant_strain.config import KNOWN_KEYS
+from mutant_strain.results import SCORED_STATES, MutantState
+from mutant_strain.safety_nets import DEFAULT_LEVELS, SafetyNet
 
 ROOT = Path(__file__).resolve().parent.parent
 README = ROOT / "README.md"
