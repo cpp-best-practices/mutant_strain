@@ -527,6 +527,11 @@ The code is in `mutant_strain/`: `cli.py` reads the options, `runner.py` drives 
 When an option changes, `python tools/readme_options.py --write` rewrites the table in this file, and a test fails
 until it has.
 
+The project has one name, spelled one way: the distribution, the command, the Python package and the repository are all
+`mutant_strain`, and the settings file and the folders a run writes are named after it. To change it everywhere at once,
+run `python tools/rename_project.py <new name>`, which also lists what is left to do by hand, such as renaming the
+repository. `tests/test_name.py` fails when a file spells the name another way or holds a name the project had before.
+
 ## License
 
 [The Unlicense](LICENSE.txt): public domain, with no conditions.
