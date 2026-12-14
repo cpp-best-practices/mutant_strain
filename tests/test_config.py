@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from strain.config import Config, load_config
+from strain.config import CONFIG_FILE, Config, load_config
 
 STRAIN_TOML = """\
 exclude = ["tests/**", "third_party/**"]
@@ -74,6 +74,22 @@ class NotTestCodeTest(unittest.TestCase):
 
     def test_nothing_is_named_by_default(self) -> None:
         self.assertFalse(Config().is_not_test_code("src/app/main.cpp"))
+
+
+class NotVendoredTest(unittest.TestCase):
+    def test_globs_match_relative_paths(self) -> None:
+        config = Config(not_vendored=("contrib/**",))
+        self.assertTrue(config.is_not_vendored("contrib/filters/blur.cpp"))
+        self.assertFalse(config.is_not_vendored("third_party/fmt/format.h"))
+
+    def test_nothing_is_named_by_default(self) -> None:
+        self.assertFalse(Config().is_not_vendored("contrib/filters/blur.cpp"))
+
+    def test_the_key_is_read_from_the_file(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / CONFIG_FILE).write_text('not_vendored = ["contrib/**"]\n')
+
+            self.assertEqual(load_config(Path(folder)).not_vendored, ("contrib/**",))
 
 
 if __name__ == "__main__":

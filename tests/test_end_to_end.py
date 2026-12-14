@@ -13,7 +13,7 @@ from pathlib import Path
 from strain import cppcheck_engine, tree_sitter_engine
 from strain.cli import main
 from strain.console import Console
-from strain.mutators import Engine, fallback_engine
+from strain.mutators import Engine
 from strain.coverage import LineCoverage
 from strain.results import MutantResult, MutantState
 from strain.runner import Runner, RunOptions, StrainError, run
@@ -172,6 +172,21 @@ add_executable(tool src/tool.cpp)
 target_link_libraries(tool PRIVATE sample)
 add_test(NAME tool.adds COMMAND tool 2 3)
 add_test(NAME tool.runs COMMAND tool)
+"""
+# A library of someone else that the project bundles, in a folder whose name says so, and a test that runs it.
+BUNDLED_SOURCE = """int twice(int value) { return value + value; }
+int thrice(int value) { return value * 3; }
+"""
+BUNDLED_TEST = """int twice(int value);
+int thrice(int value);
+
+int main() { return twice(2) == 4 && thrice(2) == 6 ? 0 : 1; }
+"""
+BUNDLED_TARGETS = """
+add_library(tiny third_party/tiny/tiny.cpp)
+add_executable(tiny_tests tests/tiny_tests.cpp)
+target_link_libraries(tiny_tests PRIVATE tiny)
+add_test(NAME tiny_tests COMMAND tiny_tests)
 """
 # As jsoncpp does by default: the build runs the unit tests once their program is linked.
 TEST_AS_A_POST_BUILD_STEP = "\nadd_custom_command(TARGET sample_tests POST_BUILD COMMAND sample_tests)\n"
@@ -384,15 +399,45 @@ class EndToEndTest(unittest.TestCase):
     def test_a_header_of_the_test_program_is_not_mutated_in_a_ninja_build(self) -> None:
         self.assert_a_header_of_the_test_program_is_not_mutated("Ninja")
 
+    def bundle_a_library(self) -> None:
+        (self.root / "third_party" / "tiny").mkdir(parents=True)
+        (self.root / "third_party" / "tiny" / "tiny.cpp").write_text(BUNDLED_SOURCE)
+        (self.root / "tests" / "tiny_tests.cpp").write_text(BUNDLED_TEST)
+        cmake_lists = self.root / "CMakeLists.txt"
+        cmake_lists.write_text(cmake_lists.read_text() + BUNDLED_TARGETS)
+
+    def test_mutants_in_a_bundled_library_come_with_a_warning_and_the_line_that_excludes_it(self) -> None:
+        self.bundle_a_library()
+        configure_project(self.root, self.build_dir)
+        for strategy in ("per-test", "per-mutant"):
+            with self.subTest(strategy=strategy):
+                exit_code, stdout, stderr = self.run_tool_tests("^tiny_tests$", "--strategy", strategy)
+
+                self.assertEqual(exit_code, 0, stdout + stderr)
+                self.assertIn("third_party/tiny/tiny.cpp: 2 mutants on 2 lines", stdout)
+                self.assertEqual(stderr.count("2 of 2 mutants are in third_party, which looks like bundled"), 1, stderr)
+                self.assertIn('add "third_party/**" to exclude in strain.toml', stderr)
+
+    def test_a_folder_named_as_the_projects_own_is_mutated_without_the_warning(self) -> None:
+        self.bundle_a_library()
+        config = self.root / "strain.toml"
+        config.write_text(config.read_text() + 'not_vendored = ["third_party/**"]\n')
+        configure_project(self.root, self.build_dir)
+
+        exit_code, stdout, stderr = self.run_tool_tests("^tiny_tests$")
+
+        self.assertEqual(exit_code, 0, stdout + stderr)
+        self.assertIn("third_party/tiny/tiny.cpp: 2 mutants on 2 lines", stdout)
+        self.assertNotIn("bundled", stderr)
+
     def add_a_tool_that_tests_start(self) -> None:
         (self.root / "src" / "tool.cpp").write_text(TOOL_SOURCE)
         cmake_lists = self.root / "CMakeLists.txt"
         cmake_lists.write_text(cmake_lists.read_text() + TOOL_TARGET)
 
-    def run_tool_tests(self, pattern: str) -> tuple[int, str, str]:
-        return run_strain(
-            "--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir), "-R", pattern, "--engine", "lexer"
-        )
+    def run_tool_tests(self, pattern: str, *options: str) -> tuple[int, str, str]:
+        directories = ("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir))
+        return run_strain(*directories, "-R", pattern, "--engine", "lexer", *options)
 
     def test_the_run_says_that_it_sets_aside_the_sources_of_a_program_that_a_test_starts(self) -> None:
         self.add_a_tool_that_tests_start()
@@ -471,18 +516,16 @@ class EndToEndTest(unittest.TestCase):
             *more,
         )
 
-    @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
-    def test_auto_engine_falls_back_for_a_source_cppcheck_cannot_parse(self) -> None:
+    def test_auto_engine_mutates_a_source_cppcheck_cannot_parse_without_a_word_of_cppcheck(self) -> None:
         self.use_a_macro_cppcheck_cannot_expand()
-        fallback = fallback_engine(Engine.CPPCHECK)
+        engine = Engine.TREE_SITTER if tree_sitter_engine.is_available() else Engine.LEXER
 
         exit_code, stdout, stderr = self.run_sample_tests("auto")
 
         self.assertEqual(exit_code, 0, stdout + stderr)
-        self.assertIn("✓ mutation engine: cppcheck", stdout)
-        self.assertIn("src/sample.cpp: cppcheck cannot parse it, line 22:", stderr)
-        self.assertIn(f"[unknownMacro]; using the {fallback} engine for this file", stderr)
-        self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES if fallback is Engine.LEXER else PARSED_STATES)
+        self.assertIn(f"✓ mutation engine: {engine}", stdout)
+        self.assertNotIn("cppcheck", stdout + stderr)
+        self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES if engine is Engine.LEXER else PARSED_STATES)
 
     @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
     def test_cppcheck_engine_stops_at_a_source_it_cannot_parse(self) -> None:

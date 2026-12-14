@@ -2,8 +2,8 @@ import unittest
 from typing import TYPE_CHECKING
 from unittest import mock
 
-from strain import cppcheck_engine, tree_sitter_engine
-from strain.mutators import Engine, apply_mutant, fallback_engine, generate_mutants, resolve_engine
+from strain import cppcheck_engine, mutators, tree_sitter_engine
+from strain.mutators import Engine, apply_mutant, generate_mutants, operator_sites, resolve_engine
 from strain.operator_sites import EngineError, OperatorSite
 
 # The shared cases are a mixin, so unittest does not run them without an engine; only the type checker sees a TestCase.
@@ -203,34 +203,42 @@ class ResolveEngineTest(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
 
-    def test_auto_prefers_cppcheck(self) -> None:
+    def test_auto_prefers_tree_sitter(self) -> None:
+        for cppcheck in (True, False):
+            with self.subTest(cppcheck=cppcheck):
+                self.available(cppcheck=cppcheck, tree_sitter=True)
+                self.assertIs(resolve_engine(Engine.AUTO), Engine.TREE_SITTER)
+
+    def test_auto_takes_the_lexer_without_tree_sitter_and_never_cppcheck(self) -> None:
+        # On real projects cppcheck finds fewer of the mutants that compile than the lexer does, and it cannot parse
+        # a third of the files, so being installed does not make it the choice.
+        for cppcheck in (True, False):
+            with self.subTest(cppcheck=cppcheck):
+                self.available(cppcheck=cppcheck, tree_sitter=False)
+                self.assertIs(resolve_engine(Engine.AUTO), Engine.LEXER)
+
+    def test_cppcheck_is_the_engine_when_it_is_asked_for(self) -> None:
         self.available(cppcheck=True, tree_sitter=True)
-        self.assertIs(resolve_engine(Engine.AUTO), Engine.CPPCHECK)
-
-    def test_auto_falls_back_to_tree_sitter(self) -> None:
-        self.available(cppcheck=False, tree_sitter=True)
-        self.assertIs(resolve_engine(Engine.AUTO), Engine.TREE_SITTER)
-
-    def test_auto_falls_back_to_the_lexer(self) -> None:
-        self.available(cppcheck=False, tree_sitter=False)
-        self.assertIs(resolve_engine(Engine.AUTO), Engine.LEXER)
+        self.assertIs(resolve_engine(Engine.CPPCHECK), Engine.CPPCHECK)
 
     def test_requested_engine_must_be_available(self) -> None:
         self.available(cppcheck=False, tree_sitter=False)
-        for engine in (Engine.CPPCHECK, Engine.TREE_SITTER):
-            with self.subTest(engine=engine), self.assertRaises(EngineError):
+        for engine, missing in (
+            (Engine.CPPCHECK, cppcheck_engine.MISSING),
+            (Engine.TREE_SITTER, tree_sitter_engine.MISSING),
+        ):
+            with self.subTest(engine=engine), self.assertRaises(EngineError) as refused:
                 resolve_engine(engine)
+            self.assertEqual(str(refused.exception), missing)
         self.assertIs(resolve_engine(Engine.LEXER), Engine.LEXER)
 
-    def test_fallback_is_the_next_installed_engine(self) -> None:
-        self.available(cppcheck=True, tree_sitter=False)
-        self.assertIs(fallback_engine(Engine.CPPCHECK), Engine.LEXER)
-        self.assertIsNone(fallback_engine(Engine.LEXER))
-
-    def test_fallback_prefers_tree_sitter_to_the_lexer(self) -> None:
+    def test_the_engine_that_parses_is_given_the_source(self) -> None:
         self.available(cppcheck=True, tree_sitter=True)
-        self.assertIs(fallback_engine(Engine.CPPCHECK), Engine.TREE_SITTER)
-        self.assertIs(fallback_engine(Engine.TREE_SITTER), Engine.LEXER)
+        for engine in (Engine.CPPCHECK, Engine.TREE_SITTER):
+            parser = mock.Mock()
+            with self.subTest(engine=engine), mock.patch.dict(mutators.PARSING_ENGINES, {engine: parser}):
+                self.assertIs(operator_sites(engine, "a < b"), parser.operator_sites.return_value)
+                parser.operator_sites.assert_called_once_with("a < b")
 
 
 if __name__ == "__main__":

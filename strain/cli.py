@@ -93,7 +93,7 @@ def _add_backend_arguments(parser: argparse.ArgumentParser) -> None:
         type=Engine,
         choices=list(Engine),
         default=Engine.AUTO,
-        help="mutation engine: auto (the best installed), cppcheck, tree-sitter or lexer",
+        help="mutation engine: auto (tree-sitter when it is installed, the lexer otherwise), cppcheck, tree-sitter or lexer",
     )
     parser.add_argument(
         "--coverage",

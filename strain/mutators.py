@@ -84,8 +84,10 @@ class Engine(enum.StrEnum):
     LEXER = "lexer"
 
 
-# What `auto` picks: the first engine that is installed, most precise first.
-ENGINE_PREFERENCE = (Engine.CPPCHECK, Engine.TREE_SITTER, Engine.LEXER)
+# What `auto` picks: tree-sitter when it is installed, and the lexer otherwise. Neither refuses a source. cppcheck is
+# left to those who ask for it: on real projects it found fewer of the mutants that compile than either of the two,
+# and it could not parse a third of the files.
+ENGINE_PREFERENCE = (Engine.TREE_SITTER, Engine.LEXER)
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,18 +181,12 @@ def engine_is_available(engine: Engine) -> bool:
 
 
 def resolve_engine(requested: Engine) -> Engine:
-    """The engine `requested` names, or the best installed one for `auto`; raises EngineError if it is missing."""
+    """The engine `requested` names, or the one `auto` prefers of those installed; raises EngineError if it is missing."""
     if requested is Engine.AUTO:
         return next(engine for engine in ENGINE_PREFERENCE if engine_is_available(engine))
     if not engine_is_available(requested):
         raise EngineError(PARSING_ENGINES[requested].MISSING)
     return requested
-
-
-def fallback_engine(engine: Engine) -> Engine | None:
-    """The best installed engine less precise than `engine`, for the sources `engine` cannot parse."""
-    later = ENGINE_PREFERENCE[ENGINE_PREFERENCE.index(engine) + 1 :]
-    return next((candidate for candidate in later if engine_is_available(candidate)), None)
 
 
 def operator_sites(engine: Engine, source: str) -> list[OperatorSite]:

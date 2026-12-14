@@ -55,13 +55,14 @@ from .mutators import (
     Suppressions,
     apply_mutant,
     describe_mutant,
-    fallback_engine,
     mutants_at,
     operator_sites,
     resolve_engine,
     suppressions,
 )
 from .operator_sites import EngineError, OperatorSite
+from .vendored import count_by_bundled_folder
+from .vendored import warning as bundled_code_warning
 from .html_report import html_report
 from .patterns import pattern_lines
 from .report import (
@@ -297,6 +298,17 @@ class Runner:
         self.database = CompilationDatabase([])
         self.know_nothing_yet()
 
+    def know_nothing_of_the_build(self) -> None:
+        """What the build folder tells a run: the programs of the project, and what each is compiled from."""
+        self.test_targets: dict[str, Target] = {}
+        self.test_headers: frozenset[Path] = frozenset()
+        self.compiled_files: dict[str, frozenset[Path]] = {}
+        # The files with `constexpr` functions among those no test executes a line of; None for a file without.
+        self.compile_time_files: dict[Path, SourceFile | None] = {}
+        self.other_programs = OtherPrograms()
+        self.build_jobs: int | None = None
+        self.build_times = BuildTimes()
+
     def know_nothing_yet(self) -> None:
         """What a run finds out as it goes, from the checks before the first mutant to the results of the last."""
         self.since: dict[str, set[int]] | None = None
@@ -308,19 +320,14 @@ class Runner:
         self.engine = Engine.LEXER
         self.checked = False
         self.sites: dict[str, list[OperatorSite]] = {}
-        self.test_targets: dict[str, Target] = {}
-        self.test_headers: frozenset[Path] = frozenset()
-        self.compiled_files: dict[str, frozenset[Path]] = {}
-        # The files with `constexpr` functions among those no test executes a line of; None for a file without.
-        self.compile_time_files: dict[Path, SourceFile | None] = {}
+        self.know_nothing_of_the_build()
         # The files some test executes that are not mutated because they are code of the tests.
         self.set_aside: set[str] = set()
-        self.other_programs = OtherPrograms()
+        # The folders of bundled third-party code that the run has warned it mutates.
+        self.bundled_folders: set[str] = set()
         self.build_is_mutated = False
         self.warned_that_the_build_runs_code = False
         self.coverage_verified = False
-        self.build_jobs: int | None = None
-        self.build_times = BuildTimes()
         self.eta: Eta | None = None
         self.mutant_started_at = 0.0
         self.mutant_build_seconds = 0.0
@@ -595,15 +602,11 @@ class Runner:
         return self.sites[source.relative]
 
     def find_sites(self, source: SourceFile) -> list[OperatorSite]:
-        """The engine's sites; under `--engine auto`, a source it cannot parse goes to the next installed engine."""
+        """The engine's sites in `source`; only cppcheck, which `auto` never picks, can fail to parse one."""
         try:
             return operator_sites(self.engine, source.text)
         except EngineError as error:
-            fallback = fallback_engine(self.engine) if self.options.engine is Engine.AUTO else None
-            if fallback is None:
-                raise StrainError(f"{source.relative}: {error}, or pass --engine lexer") from error
-            self.console.warn(f"{source.relative}: {error}; using the {fallback} engine for this file")
-            return operator_sites(fallback, source.text)
+            raise StrainError(f"{source.relative}: {error}, or pass --engine lexer") from error
 
     def in_scope(self, source: SourceFile, lines: set[int]) -> set[int]:
         """`lines` restricted to the lines changed since `--since`, if given."""
@@ -648,6 +651,14 @@ class Runner:
         if not planned:
             self.console.note("no mutants on the lines this test executes")
         return planned
+
+    def warn_about_bundled_code(self, mutants: Sequence[Mutant]) -> None:
+        """Warns, once for each folder, of mutants in code that by the name of its folder is not the project's own."""
+        files = [mutant.file for mutant in mutants if not self.config.is_not_vendored(mutant.file)]
+        for folder, count in count_by_bundled_folder(files).items():
+            if folder not in self.bundled_folders:
+                self.bundled_folders.add(folder)
+                self.console.warn(bundled_code_warning(folder, count, len(mutants)))
 
     @contextmanager
     def mutated(self, planned: PlannedMutant) -> Iterator[None]:
@@ -888,6 +899,7 @@ class Runner:
         planned = order_planned(
             self.plan_mutants(self.source_files(test, coverage)), self.options.order, self.build_times
         )
+        self.warn_about_bundled_code([entry.mutant for entry in planned])
         self.console.plan([entry.mutant for entry in planned])
         self.start_estimate([duration] * len(planned), [entry.mutant.file for entry in planned])
         return planned
@@ -1107,6 +1119,7 @@ class Runner:
             self.console.note(f"{file}: {plural(len(mutants), 'mutant')} on {plural(len(lines), 'line')}")
         if not covered:
             self.console.note("no mutants on the lines the tests execute")
+        self.warn_about_bundled_code([entry.planned.mutant for entry in covered])
         self.console.plan([entry.planned.mutant for entry in covered])
 
     def previous_outcomes(self, entry: CoveredMutant, events: EventLog) -> list[tuple[CoveringTest, Outcome]]:

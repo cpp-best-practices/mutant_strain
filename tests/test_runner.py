@@ -11,6 +11,7 @@ from unittest import mock
 
 from strain.estimate import BuildTimes, Order
 from strain.mutators import Engine, Mutant, Suppressions
+from strain.operator_sites import EngineError
 from strain.results import CombinedResult, MutantResult, MutantState, SurvivorKind
 from strain.build import (
     BuildClock,
@@ -33,6 +34,7 @@ from strain.runner import (
     PlannedMutant,
     Runner,
     RunOptions,
+    SourceFile,
     Strategy,
     StrainError,
     batches,
@@ -360,6 +362,54 @@ class BannerTest(unittest.TestCase):
                 mock.call("reports", "out", 7),
             ],
         )
+
+
+class FindSitesTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.runner.engine = Engine.CPPCHECK
+        self.source = SourceFile(
+            Path("/work/src/a.cpp"), "src/a.cpp", "bool f(int a) { return a < 1; }", FileCoverage()
+        )
+
+    def test_the_engine_of_the_run_is_given_the_text_of_the_source(self) -> None:
+        with mock.patch("strain.runner.operator_sites", return_value=mock.sentinel.sites) as operator_sites:
+            self.assertIs(self.runner.find_sites(self.source), mock.sentinel.sites)
+        operator_sites.assert_called_once_with(Engine.CPPCHECK, self.source.text)
+
+    def test_a_source_the_engine_cannot_parse_is_named_with_the_way_around_it(self) -> None:
+        cannot_parse = EngineError("cppcheck cannot parse it, line 3")
+        with mock.patch("strain.runner.operator_sites", side_effect=cannot_parse):
+            with self.assertRaises(StrainError) as refused:
+                self.runner.find_sites(self.source)
+        self.assertEqual(str(refused.exception), "src/a.cpp: cppcheck cannot parse it, line 3, or pass --engine lexer")
+        self.assertIs(refused.exception.__cause__, cannot_parse)
+
+
+class PlanCoveredMutantsTest(unittest.TestCase):
+    """What a per-mutant run says of its mutants before the first is built."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.bundled = self.runner.warn_about_bundled_code = mock.Mock()  # type: ignore[method-assign]
+
+    def test_the_mutants_of_each_file_are_counted_under_a_heading_and_planned_in_their_order(self) -> None:
+        mutants = [MUTANT, replace(MUTANT, line=4), replace(MUTANT, file="src/b.cpp")]
+        self.runner.plan_covered_mutants([covered(mutant, 1.0) for mutant in mutants])
+        self.console.heading.assert_called_once_with("Mutants")
+        self.assertEqual(
+            self.console.note.call_args_list,
+            [mock.call("src/a.cpp: 2 mutants on 2 lines"), mock.call("src/b.cpp: 1 mutant on 1 line")],
+        )
+        self.bundled.assert_called_once_with(mutants)
+        self.console.plan.assert_called_once_with(mutants)
+
+    def test_without_a_mutant_it_says_that_the_tests_execute_none(self) -> None:
+        self.runner.plan_covered_mutants([])
+        self.console.heading.assert_called_once_with("Mutants")
+        self.console.note.assert_called_once_with("no mutants on the lines the tests execute")
+        self.console.plan.assert_called_once_with([])
 
 
 class RunTestsTest(unittest.TestCase):
@@ -1099,6 +1149,47 @@ class RequireMutantsTest(unittest.TestCase):
     def test_each_note_about_what_only_the_compiler_evaluates_is_a_sentence_after_that(self) -> None:
         self.notes.return_value = ["the first note", "the second note"]
         self.assertTrue(self.message().endswith(" every source. the first note. the second note"), self.message())
+
+
+class BundledCodeTest(unittest.TestCase):
+    """The warning about mutants in code that, by the name of its folder, the project only bundles."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.runner.config = Config()
+        self.console = mock.Mock()
+        self.runner.console = self.console
+        self.runner.bundled_folders = set()
+
+    def warn_about(self, *files: str) -> list[str]:
+        self.console.warn.reset_mock()
+        self.runner.warn_about_bundled_code([replace(MUTANT, file=file) for file in files])
+        return [call.args[0] for call in self.console.warn.call_args_list]
+
+    def test_each_folder_gets_a_warning_with_its_share_of_the_mutants(self) -> None:
+        warnings = self.warn_about("src/a.cpp", "third_party/b.cpp", "third_party/c/d.h", "tests/gtest/gtest.cc")
+
+        self.assertEqual(len(warnings), 2)
+        self.assertIn("2 of 4 mutants are in third_party,", warnings[0])
+        self.assertIn("1 of 4 mutants is in tests/gtest,", warnings[1])
+
+    def test_a_folder_is_warned_about_once_in_a_run_however_many_tests_execute_it(self) -> None:
+        self.assertEqual(len(self.warn_about("third_party/b.cpp")), 1)
+        again = self.warn_about("third_party/b.cpp", "vendor/c.cpp")
+
+        self.assertEqual(len(again), 1)
+        self.assertIn("1 of 2 mutants is in vendor,", again[0])
+
+    def test_a_file_named_as_the_projects_own_is_not_counted(self) -> None:
+        self.runner.config = Config(not_vendored=("contrib/**",))
+
+        warnings = self.warn_about("contrib/a.cpp", "vendor/b.cpp")
+
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("1 of 2 mutants is in vendor,", warnings[0])
+
+    def test_a_project_of_its_own_code_gets_no_warning(self) -> None:
+        self.assertEqual(self.warn_about("src/a.cpp", "include/a.hpp"), [])
 
 
 class NeedsGitTest(unittest.TestCase):
