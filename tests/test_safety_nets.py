@@ -1,8 +1,8 @@
 import unittest
 from pathlib import Path
 
-from strain.build import CompileCommand
-from strain.safety_nets import (
+from mutant_strain.build import CompileCommand
+from mutant_strain.safety_nets import (
     DEFAULT_LEVELS,
     EXPLANATIONS,
     Level,

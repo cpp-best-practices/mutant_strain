@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from unittest import mock
 
-from strain.build import (
+from mutant_strain.build import (
     STAMP_POLL_SECONDS,
     BuildClock,
     CompileCommand,
@@ -65,7 +65,7 @@ class BuildClockTest(unittest.TestCase):
 
     def test_before_the_first_build_a_source_is_left_as_it_was_written(self) -> None:
         written = self.source.stat().st_mtime_ns
-        with mock.patch("strain.build.time.sleep") as sleep:
+        with mock.patch("mutant_strain.build.time.sleep") as sleep:
             BuildClock(self.mark).make_newer_than_the_build(self.source)
         sleep.assert_not_called()
         self.assertEqual(self.source.stat().st_mtime_ns, written)
@@ -84,7 +84,7 @@ class BuildClockTest(unittest.TestCase):
     def test_a_source_with_the_time_of_the_build_is_stamped_again_until_its_time_is_later(self) -> None:
         clock = BuildClock(self.mark, nanoseconds)
         same = self.stamp_like_the_build(clock)
-        with mock.patch("strain.build.time.sleep") as sleep:
+        with mock.patch("mutant_strain.build.time.sleep") as sleep:
             clock.make_newer_than_the_build(self.source)
         self.assertGreater(self.source.stat().st_mtime_ns, same)
         # It looks again after a moment, however long the file system takes to stamp a later time.
@@ -93,7 +93,7 @@ class BuildClockTest(unittest.TestCase):
     def test_a_source_that_is_later_than_the_build_already_is_left_alone(self) -> None:
         clock = BuildClock(self.mark, nanoseconds)
         later = self.stamp_like_the_build(clock, later_by=1)
-        with mock.patch("strain.build.time.sleep") as sleep:
+        with mock.patch("mutant_strain.build.time.sleep") as sleep:
             clock.make_newer_than_the_build(self.source)
         sleep.assert_not_called()
         self.assertEqual(self.source.stat().st_mtime_ns, later)
@@ -224,13 +224,13 @@ class CoverageFlagsTest(unittest.TestCase):
 class VersionTextTest(unittest.TestCase):
     def test_it_is_what_the_program_prints_when_asked_for_its_version(self) -> None:
         said = subprocess.CompletedProcess([], 0, stdout="cmake version 3.28.3\n")
-        with mock.patch("strain.build.subprocess.run", return_value=said) as run:
+        with mock.patch("mutant_strain.build.subprocess.run", return_value=said) as run:
             self.assertEqual(version_text("cmake"), "cmake version 3.28.3\n")
         run.assert_called_once_with(["cmake", "--version"], capture_output=True, text=True, check=True)
 
     def test_a_program_that_is_not_there_or_that_fails_names_none(self) -> None:
         for problem in (FileNotFoundError("cmake"), subprocess.CalledProcessError(1, ["cmake", "--version"])):
-            with self.subTest(problem=problem), mock.patch("strain.build.subprocess.run", side_effect=problem):
+            with self.subTest(problem=problem), mock.patch("mutant_strain.build.subprocess.run", side_effect=problem):
                 self.assertIsNone(version_text("cmake"))
 
 
@@ -242,7 +242,7 @@ class TimesOfTheBuildToolTest(unittest.TestCase):
     @staticmethod
     def stamp(cache: Mapping[str, str], version_output: str = "") -> tuple[object, mock.Mock]:
         said = subprocess.CompletedProcess([], 0, stdout=version_output)
-        with mock.patch("strain.build.subprocess.run", return_value=said) as run:
+        with mock.patch("mutant_strain.build.subprocess.run", return_value=said) as run:
             return stamp_for(cache), run
 
     def test_ninja_compares_to_the_nanosecond_since_1_9(self) -> None:
@@ -263,7 +263,7 @@ class TimesOfTheBuildToolTest(unittest.TestCase):
 
     def test_a_ninja_that_cannot_be_run_or_that_fails_is_taken_to_compare_whole_seconds(self) -> None:
         for problem in (FileNotFoundError("/opt/bin/ninja"), subprocess.CalledProcessError(1, ["/opt/bin/ninja"])):
-            with self.subTest(problem=problem), mock.patch("strain.build.subprocess.run", side_effect=problem):
+            with self.subTest(problem=problem), mock.patch("mutant_strain.build.subprocess.run", side_effect=problem):
                 self.assertIs(stamp_for(self.NINJA), whole_seconds)
 
     def test_any_other_tool_is_taken_to_compare_whole_seconds_without_being_asked(self) -> None:
@@ -514,8 +514,8 @@ class BuildStepsTest(unittest.TestCase):
         return lines
 
     def test_the_steps_of_a_build_get_the_variables_it_is_given_on_top_of_the_environment(self) -> None:
-        lines = self.lines_of_a_build("environment", environ={"STRAIN_SAYS": "set for the build"})
-        self.assertIn("STRAIN_SAYS=set for the build", lines)
+        lines = self.lines_of_a_build("environment", environ={"SAID_TO_THE_BUILD": "set for the build"})
+        self.assertIn("SAID_TO_THE_BUILD=set for the build", lines)
         self.assertTrue(any(line.startswith("PATH=") for line in lines), lines)
 
     def test_a_line_a_step_prints_arrives_whole_but_for_the_end_of_the_line(self) -> None:
@@ -530,7 +530,7 @@ class BuildStepsTest(unittest.TestCase):
 
 class BuildProcessTest(unittest.TestCase):
     def test_a_build_runs_the_command_for_its_target_and_its_number_of_jobs(self) -> None:
-        with mock.patch("strain.build.subprocess.Popen") as popen:
+        with mock.patch("mutant_strain.build.subprocess.Popen") as popen:
             popen.return_value.__enter__.return_value.stdout = []
             build(Path("/build"), ["sample_tests", "other_tests"], jobs=3)
         [command] = popen.call_args.args

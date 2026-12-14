@@ -274,7 +274,7 @@ def _mutant_element(entry: CombinedResult) -> dict[str, Any]:
 
 
 def mutation_testing_elements(combined: Sequence[CombinedResult], sources: Mapping[str, str]) -> dict[str, Any]:
-    """The report in the mutation-testing-elements schema, plus strain's `patterns` for tools and agents."""
+    """The report in the mutation-testing-elements schema, plus the `patterns` found in the run, for tools and agents."""
     files: dict[str, Any] = {}
     for entry in combined:
         file_report = files.setdefault(

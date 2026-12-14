@@ -11,7 +11,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from strain.cli import build_parser
+from mutant_strain.cli import build_parser
 
 README = Path(__file__).resolve().parent.parent / "README.md"
 START = "<!-- options: written by tools/readme_options.py -->\n"

@@ -4,8 +4,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from strain.build import Target
-from strain.includes import compiled_from, files_by_target, headers_of_test_programs, make_rules, ninja_deps
+from mutant_strain.build import Target
+from mutant_strain.includes import compiled_from, files_by_target, headers_of_test_programs, make_rules, ninja_deps
 
 NINJA_DEPS = """CMakeFiles/sample.dir/src/sample.cpp.o: #deps 3, deps mtime 1797158565468410478 (VALID)
     /project/src/sample.cpp

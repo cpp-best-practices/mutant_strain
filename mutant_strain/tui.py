@@ -401,7 +401,7 @@ class RunHeader(Static):
 
     def on_click(self, event: events.Click) -> None:
         if event.y == 0 and event.x in self.safety_columns:
-            # Textual types `app` as its own App; this widget is only ever mounted in a StrainApp.
+            # Textual types `app` as its own App; this widget is only ever mounted in a LiveApp.
             self.app.show_safety_nets()  # type: ignore[attr-defined]
 
 
@@ -460,7 +460,7 @@ class MutationMap(Widget):
     def on_click(self, event: events.Click) -> None:
         index = self.index_at(event.x)
         if index is not None:
-            # Textual types `app` as its own App; this widget is only ever mounted in a StrainApp.
+            # Textual types `app` as its own App; this widget is only ever mounted in a LiveApp.
             self.app.show_queue_entry(index)  # type: ignore[attr-defined]
 
 
@@ -491,7 +491,7 @@ class CodeView(Static):
         self.redraw()
 
 
-class StrainApp(App[None]):
+class LiveApp(App[None]):
     TITLE = NAME
     CSS = """
     Screen { layout: vertical; }
@@ -1068,7 +1068,7 @@ class TuiConsole(Console):
         self.worker: threading.Thread | None = None
         self.worker_started = False
         self.worker_error: BaseException | None = None
-        self.app: StrainApp | None = None
+        self.app: LiveApp | None = None
 
     # Running the TUI.
 
@@ -1082,8 +1082,8 @@ class TuiConsole(Console):
             except BaseException as error:  # noqa: BLE001 - re-raised on the main thread below
                 self.worker_error = error
 
-        self.app = StrainApp(self)
-        self.worker = threading.Thread(target=target, name="strain-runner", daemon=True)
+        self.app = LiveApp(self)
+        self.worker = threading.Thread(target=target, name="runner", daemon=True)
         previous = signal.signal(signal.SIGTERM, self._stop_on_signal)
         try:
             self.app.run(headless=self.headless)
@@ -1106,7 +1106,7 @@ class TuiConsole(Console):
         self.request_stop()
 
     def close(self) -> None:
-        """Stops a run the user left early and waits for it, so the sources are restored before strain exits."""
+        """Stops a run the user left early and waits for it, so the sources are restored before the program exits."""
         self.active = False
         if self.worker is not None and self.worker.is_alive():
             self.request_stop()

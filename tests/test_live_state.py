@@ -1,7 +1,7 @@
 import unittest
 
-from strain.coverage import LineCoverage
-from strain.live_state import (
+from mutant_strain.coverage import LineCoverage
+from mutant_strain.live_state import (
     PENDING,
     RUNNING,
     LiveState,
@@ -9,9 +9,9 @@ from strain.live_state import (
     execution_summary,
     status_phase,
 )
-from strain.mutators import Mutant
-from strain.results import MutantResult, MutantState, SurvivorKind
-from strain.safety_nets import Level, RelaxedSafetyNet, SafetyNet
+from mutant_strain.mutators import Mutant
+from mutant_strain.results import MutantResult, MutantState, SurvivorKind
+from mutant_strain.safety_nets import Level, RelaxedSafetyNet, SafetyNet
 
 SOURCE = "int clamp(int a, int b)\n{\n    if (a < b)\n        return a;\n    return b;\n}\n"
 MUTANT = Mutant("src/clamp.cpp", 3, 11, SOURCE.index("<"), "ror", "<", "<=")

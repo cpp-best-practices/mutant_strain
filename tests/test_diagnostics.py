@@ -1,6 +1,6 @@
 import unittest
 
-from strain.diagnostics import is_rejected_by_the_toolchain, rejecting_warnings
+from mutant_strain.diagnostics import is_rejected_by_the_toolchain, rejecting_warnings
 
 GCC_PARENTHESES = """/src/all.cpp: In function ‘bool all(bool, bool, bool)’:
 /src/all.cpp:1:50: error: suggest parentheses around ‘&&’ within ‘||’ [-Werror=parentheses]

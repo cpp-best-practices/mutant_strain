@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import NAME
+
 # Flags that write files; each is followed by its argument unless it is attached (`-MFdeps.d`).
 OUTPUT_FLAGS_WITH_ARGUMENT = frozenset({"-o", "-MF", "-MT", "-MQ"})
 OUTPUT_FLAGS = frozenset({"-c", "-MD", "-MMD"})
@@ -21,7 +23,7 @@ CMAKE_TRUE_VALUES = frozenset({"1", "ON", "YES", "TRUE", "Y"})
 C_LANGUAGES = frozenset({"c", "c-header", "cpp-output"})
 C_SUFFIXES = frozenset({".c", ".i"})
 COMPILER_SETTING = re.compile(r'set\((CMAKE_CXX_COMPILER_(?:ID|VERSION)) "([^"]*)"\)')
-FILE_API_CLIENT = "client-strain"
+FILE_API_CLIENT = f"client-{NAME}"
 FILE_API_CODEMODEL = "codemodel-v2"
 
 

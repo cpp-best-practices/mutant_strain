@@ -16,8 +16,8 @@ import sys
 import atheris
 
 with atheris.instrument_imports():
-    from strain.lexer import tokenize
-    from strain.mutators import Engine, apply_mutant, generate_mutants, suppressions
+    from mutant_strain.lexer import tokenize
+    from mutant_strain.mutators import Engine, apply_mutant, generate_mutants, suppressions
 
 
 def check_tokens_lie_in_the_source(source: str) -> None:

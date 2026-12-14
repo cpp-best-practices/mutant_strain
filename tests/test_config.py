@@ -2,9 +2,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from strain.config import CONFIG_FILE, Config, load_config
+from mutant_strain.config import CONFIG_FILE, Config, load_config
 
-STRAIN_TOML = """\
+SETTINGS = """\
 exclude = ["tests/**", "third_party/**"]
 not_test_code = ["src/app/**"]
 arid = ["LOG_*", "spdlog::*"]
@@ -30,7 +30,7 @@ class LoadConfigTest(unittest.TestCase):
         self.assertEqual(load_config(self.root), Config())
 
     def test_readme_example(self) -> None:
-        (self.root / "strain.toml").write_text(STRAIN_TOML)
+        (self.root / "mutant_strain.toml").write_text(SETTINGS)
         self.assertEqual(
             load_config(self.root),
             Config(
@@ -43,17 +43,17 @@ class LoadConfigTest(unittest.TestCase):
         )
 
     def test_unknown_key_is_rejected(self) -> None:
-        (self.root / "strain.toml").write_text('exlude = ["tests/**"]\n')
+        (self.root / "mutant_strain.toml").write_text('exlude = ["tests/**"]\n')
         with self.assertRaisesRegex(ValueError, "exlude"):
             load_config(self.root)
 
     def test_every_unknown_key_is_named(self) -> None:
-        (self.root / "strain.toml").write_text('exlude = ["tests/**"]\narrid = ["LOG_*"]\n')
-        with self.assertRaisesRegex(ValueError, r"strain\.toml: unknown key\(s\): arrid, exlude$"):
+        (self.root / "mutant_strain.toml").write_text('exlude = ["tests/**"]\narrid = ["LOG_*"]\n')
+        with self.assertRaisesRegex(ValueError, r"mutant_strain\.toml: unknown key\(s\): arrid, exlude$"):
             load_config(self.root)
 
     def test_a_key_that_is_left_out_keeps_its_default(self) -> None:
-        (self.root / "strain.toml").write_text('arid = ["LOG_*"]\n')
+        (self.root / "mutant_strain.toml").write_text('arid = ["LOG_*"]\n')
         self.assertEqual(load_config(self.root), Config(arid=("LOG_*",)))
 
 

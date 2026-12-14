@@ -1,4 +1,4 @@
-"""The `strain` command line."""
+"""The command line."""
 
 import argparse
 import signal
@@ -13,7 +13,7 @@ from .config import CONFIG_FILE
 from .console import BOLD, RED, YELLOW, UiMode, paint, wants_color
 from .estimate import Order
 from .mutators import Engine
-from .runner import RunOptions, StrainError, Strategy, run
+from .runner import REPORT_DIRECTORY, RunError, RunOptions, Strategy, run
 from .safety_nets import Level
 from .version import describe
 
@@ -130,7 +130,7 @@ def _add_report_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--all", dest="show_all", action="store_true", help="show every survivor, not just the top actions"
     )
-    parser.add_argument("--report-dir", type=Path, default=Path("strain-report"), help="where reports are written")
+    parser.add_argument("--report-dir", type=Path, default=Path(REPORT_DIRECTORY), help="where reports are written")
 
 
 def _add_run_arguments(parser: argparse.ArgumentParser) -> None:
@@ -199,7 +199,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     previous_handler = signal.signal(signal.SIGTERM, _interrupt_on_terminate)
     try:
         return run(options, sys.stdout, sys.stderr)
-    except (StrainError, FileNotFoundError, ValueError, subprocess.CalledProcessError) as error:
+    except (RunError, FileNotFoundError, ValueError, subprocess.CalledProcessError) as error:
         print(f"{NAME}: {paint('error:', BOLD + RED, wants_color(sys.stderr))} {error}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:

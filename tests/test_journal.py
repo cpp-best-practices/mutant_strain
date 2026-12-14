@@ -3,7 +3,7 @@ import unittest
 from unittest import mock
 from pathlib import Path
 
-from strain.journal import Journal
+from mutant_strain.journal import Journal
 
 
 class JournalTest(unittest.TestCase):

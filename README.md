@@ -8,18 +8,19 @@
 
 **Mutation testing for C++ projects built with CMake and tested with CTest.**
 
-strain changes your code in small ways (`<` becomes `<=`, `&&` becomes `||`) and checks whether your tests notice. Every mutant that survives points at a test that runs the code but doesn't really check it.
+mutant_strain changes your code in small ways (`<` becomes `<=`, `&&` becomes `||`) and checks whether your tests notice. Every mutant that survives points at a test that runs the code but doesn't really check it.
 
 ![The mutant_strain run --ui live TUI in a 120x36 terminal: the Survivors tab lists three survivors and shows the selected one with its coverage, a hint and a highlighted diff](docs/images/tui-120x36.png)
 
 *`mutant_strain run --ui live` on `tests/fixtures/sample_project` after the run, with the second survivor selected.*
 
 > **Status:** alpha, version 0.1.0, installed from this repository. It runs real projects from start to finish. The
-> options, `strain.toml` and the reports can still change, and [Limitations](#limitations) lists what it does not do.
+> options, `mutant_strain.toml` and the reports can still change, and [Limitations](#limitations) lists what it does not
+> do.
 
 ---
 
-## Why strain
+## Why mutant_strain
 
 - **One build per mutant:** the tests that cover a mutant run fastest first until one detects it. `--strategy per-test` works through one test at a time, so the first results come without a baseline of the whole suite, for a build per test.
 - **Works with your toolchain:** GCC or Clang, Ninja or Makefiles, C++ or C. No compiler plugin required.
@@ -41,14 +42,14 @@ strain changes your code in small ways (`<` becomes `<=`, `&&` becomes `||`) and
 
 ## Install
 
-mutant_strain is not on PyPI yet, and the `strain` package there is an unrelated project. Install it from this
-repository; the command it installs is `mutant_strain`:
+mutant_strain is not on PyPI yet. Install it from this repository; the distribution, the command and the Python
+package are all called `mutant_strain`:
 
 ```sh
 pip install "git+https://github.com/cpp-best-practices/mutant_strain"   # core
 # with the live TUI, and with the tree-sitter engine as well
-pip install "mutant-strain[ui] @ git+https://github.com/cpp-best-practices/mutant_strain"
-pip install "mutant-strain[tree-sitter,ui] @ git+https://github.com/cpp-best-practices/mutant_strain"
+pip install "mutant_strain[ui] @ git+https://github.com/cpp-best-practices/mutant_strain"
+pip install "mutant_strain[tree-sitter,ui] @ git+https://github.com/cpp-best-practices/mutant_strain"
 ```
 
 The `tree-sitter` extra is worth having: it is the engine `--engine auto` prefers, and far fewer of its mutants fail to
@@ -59,34 +60,34 @@ Every run starts its output with the same line, so a log or a bug report names w
 
 ## Quick start
 
-### 1. Configure a build for strain
+### 1. Configure a build for mutant_strain
 
-strain needs coverage, sanitizers and a compilation database:
+mutant_strain needs coverage, sanitizers and a compilation database:
 
 ```sh
-cmake -S . -B build-strain -G Ninja \
+cmake -S . -B build-mutation -G Ninja \
   -DCMAKE_BUILD_TYPE=Debug \
   -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
   -DCMAKE_CXX_FLAGS="--coverage -fsanitize=address,undefined -fno-omit-frame-pointer -D_GLIBCXX_ASSERTIONS -ftrivial-auto-var-init=pattern" \
   -DCMAKE_EXE_LINKER_FLAGS="--coverage -fsanitize=address,undefined"
-cmake --build build-strain
+cmake --build build-mutation
 ```
 
 A C project takes the same flags in `CMAKE_C_FLAGS`, without `-D_GLIBCXX_ASSERTIONS`, which only the C++ standard
 library reads. A project with both languages sets both variables. A project that builds shared libraries also needs the
 linker flags in `CMAKE_SHARED_LINKER_FLAGS`.
 
-Use a build folder of its own, as above: strain rebuilds it for every mutant. Before it mutates anything it checks the
-folder against these flags, and says which one is missing and why it matters ([safety nets](#safety-nets)).
+Use a build folder of its own, as above: mutant_strain rebuilds it for every mutant. Before it mutates anything it
+checks the folder against these flags, and says which one is missing and why it matters ([safety nets](#safety-nets)).
 
 #### Clang
 
-Clang takes the same flags. strain reads coverage with `gcov`, and `gcov` only reads the data of its own compiler, so
-put a `gcov` first on `PATH` that runs the `llvm-cov gcov` of the Clang that builds the project:
+Clang takes the same flags. mutant_strain reads coverage with `gcov`, and `gcov` only reads the data of its own
+compiler, so put a `gcov` first on `PATH` that runs the `llvm-cov gcov` of the Clang that builds the project:
 
 ```sh
-mkdir -p ~/strain-bin && printf '#!/bin/sh\nexec llvm-cov-21 gcov "$@"\n' > ~/strain-bin/gcov && chmod +x ~/strain-bin/gcov
-PATH=~/strain-bin:$PATH mutant_strain run --build-dir build-strain
+mkdir -p ~/llvm-gcov && printf '#!/bin/sh\nexec llvm-cov-21 gcov "$@"\n' > ~/llvm-gcov/gcov && chmod +x ~/llvm-gcov/gcov
+PATH=~/llvm-gcov:$PATH mutant_strain run --build-dir build-mutation
 ```
 
 Clang's source-based coverage (`-fprofile-instr-generate`) is not read: build with `--coverage`.
@@ -94,9 +95,9 @@ Clang's source-based coverage (`-fprofile-instr-generate`) is not read: build wi
 ### 2. Run it
 
 ```sh
-mutant_strain run --build-dir build-strain              # all tests
-mutant_strain run --build-dir build-strain -R parser    # only tests matching "parser"
-mutant_strain run --build-dir build-strain --since main # only lines changed since main
+mutant_strain run --build-dir build-mutation              # all tests
+mutant_strain run --build-dir build-mutation -R parser    # only tests matching "parser"
+mutant_strain run --build-dir build-mutation --since main # only lines changed since main
 ```
 
 Add `--ui live` (with the `ui` extra installed) to watch the run in a full-screen TUI, described [below](#live-tui).
@@ -160,10 +161,10 @@ sample_project/src/sample.cpp:11:44: warning: survived [lcr] `&&` → `||` (not_
 ▸ Summary
   mutants   8   killed 1  killed_by_sanitizer 1  survived 3  compile_error 2  ignored 1
   mutation score 40.0%
-  html      strain-report/index.html
-  markdown  strain-report/summary.md
-  report    strain-report/report.json
-  events    strain-report/events.jsonl
+  html      mutant_strain-report/index.html
+  markdown  mutant_strain-report/summary.md
+  report    mutant_strain-report/report.json
+  events    mutant_strain-report/events.jsonl
 
 finished after 2.4s
 ```
@@ -217,7 +218,7 @@ queue.
 | `enter` | In Run, open the selected mutant in Mutants |
 | `f` | In Run, follow the running mutant again; in Mutants, show the next state filter |
 | `p` | Pause before the next mutant starts, with the sources unmutated; press again to resume |
-| `ctrl+c` | Stop the run: strain restores the sources and writes the reports, as with `--resume` |
+| `ctrl+c` | Stop the run: mutant_strain restores the sources and writes the reports, as with `--resume` |
 | `q` | Leave once the run has finished, then print the plain summary |
 | `?`, `ctrl+p` | Show every key; open the command palette, which also changes the theme |
 
@@ -229,7 +230,7 @@ queue.
 3. For each mutant:
    1. Mutate the source, with the original saved to a journal first.
    2. Reject it early if `-fsyntax-only` fails, or without touching the source if it is [known to break the build](#build-cache).
-   3. Rebuild incrementally with `cmake --build`. If the build itself runs the project's code, such as unit tests in a post-build step, a mutant that fails there is `killed` by the build; strain warns once, because such a step has no timeout and tests every mutant twice.
+   3. Rebuild incrementally with `cmake --build`. If the build itself runs the project's code, such as unit tests in a post-build step, a mutant that fails there is `killed` by the build; mutant_strain warns once, because such a step has no timeout and tests every mutant twice.
    4. Run the tests that execute the mutated line, fastest first, until one detects the mutant, and classify the
       result.
    5. Restore the file, always, even on Ctrl-C.
@@ -273,17 +274,17 @@ The figures are from [a comparison on five projects](https://github.com/cpp-best
 it: it stops the run at a file it cannot parse, which was a third of the files of ten projects. None of the engines
 resolves types, so some mutants are not valid code: those are `compile_error`, and outside the score.
 
-`constexpr` and `consteval` functions that only the compiler evaluates run no line, so no test "executes" them. strain
-finds them in the files the test programs are compiled from, lists their lines as not mutated, and mutates them with
-`--compile-time`: a mutant that makes a `static_assert` fail is `killed_at_compile_time`.
+`constexpr` and `consteval` functions that only the compiler evaluates run no line, so no test "executes" them.
+mutant_strain finds them in the files the test programs are compiled from, lists their lines as not mutated, and mutates
+them with `--compile-time`: a mutant that makes a `static_assert` fail is `killed_at_compile_time`.
 
 ### Build cache
 
-A mutant that doesn't compile is a `compile_error` for every test, so strain builds it only once. The same goes for one
-that a `static_assert` kills or a warning rejects:
+A mutant that doesn't compile is a `compile_error` for every test, so mutant_strain builds it only once. The same goes
+for one that a `static_assert` kills or a warning rejects:
 
 - Later tests in the same run, and later runs, report it straight away, with no mutation and no rebuild.
-- The cache lives in `<build-dir>/strain-cache/`, one file per commit and compilation database. A new commit or a reconfigured build starts with an empty cache.
+- The cache lives in `<build-dir>/mutant_strain-cache/`, one file per commit and compilation database. A new commit or a reconfigured build starts with an empty cache.
 - `--no-build-cache` ignores the saved cache and doesn't save to it. Within a run, failures are still remembered.
 
 ## Result states
@@ -298,7 +299,7 @@ that a `static_assert` kills or a warning rejects:
 | `skipped_unevaluated` | Operand never evaluated by this test. Reserved: no run reports it yet | No |
 | `compile_error` | Didn't compile | No |
 | `rejected_by_warning` | Valid code that a warning the build treats as an error rejects, such as `-Werror=parentheses` | No |
-| `ignored` | Suppressed by `strain.toml` or `// mutate-off` | No |
+| `ignored` | Suppressed by `mutant_strain.toml` or `// mutate-off` | No |
 
 Survivors are labeled `not_reached` (needs a new test input) or `not_detected` (needs a stronger assertion) when branch coverage is available.
 
@@ -308,7 +309,7 @@ Mutation score = detected ÷ (detected + survived), where detected is every stat
 
 A mutant can break the code in a way no assertion looks at: read past a buffer, overflow, leave a variable
 uninitialized. The safety nets are the build settings that turn such a mutant into a failing test, or that keep the
-coverage honest. strain checks the build folder for each before it mutates anything:
+coverage honest. mutant_strain checks the build folder for each before it mutates anything:
 
 | Net | Holds when | Default |
 | --- | --- | --- |
@@ -323,7 +324,7 @@ coverage honest. strain checks the build folder for each before it mutates anyth
 | `lto` | Link-time optimization is off: it reruns the optimizer at every mutant's link | `warn` |
 
 A net that does not hold stops the run at level `error`, is reported at `warn`, and is passed over at `ignore`. Set the
-level of one net in [`strain.toml`](#configuration), or of all of them at once on the command line:
+level of one net in [`mutant_strain.toml`](#configuration), or of all of them at once on the command line:
 
 ```sh
 mutant_strain run --safety-nets=warn
@@ -350,21 +351,22 @@ mutant_strain run --safety-nets=warn
 | `--engine {auto,cppcheck,tree-sitter,lexer}` | `auto` | Mutation engine: auto (tree-sitter when it is installed, the lexer otherwise), cppcheck, tree-sitter or lexer |
 | `--coverage {auto,gcov}` | `auto` | Coverage backend: gcov, which is also what auto picks; a Clang build needs a gcov that runs llvm-cov gcov |
 | `--ui {auto,live,log,json}` | `auto` | Console output: auto (live progress and color on a terminal), live (full-screen TUI; needs mutant_strain[ui]), log (plain lines) or json (events) |
-| `--safety-nets {error,warn,ignore}` |  | One level for every safety net, in place of its default and of what strain.toml says |
+| `--safety-nets {error,warn,ignore}` |  | One level for every safety net, in place of its default and of what mutant_strain.toml says |
 | `--threshold PERCENT` |  | Exit non-zero below this score |
 | `--strict` |  | Abort if any test is excluded |
 | `--max-per-line N` |  | Cap mutants per source line |
 | `--resume` |  | Continue an interrupted run |
 | `--all` |  | Show every survivor, not just the top actions |
-| `--report-dir REPORT_DIR` | `strain-report` | Where reports are written |
+| `--report-dir REPORT_DIR` | `mutant_strain-report` | Where reports are written |
 <!-- options: end -->
 
 ## Configuration
 
-`strain.toml`, in the root of the source tree. Every key is optional, and a key strain does not know is an error.
+`mutant_strain.toml`, in the root of the source tree. Every key is optional, and a key mutant_strain does not know is an
+error.
 
 ```toml
-# strain.toml
+# mutant_strain.toml
 exclude = ["tests/**", "third_party/**"]
 not_test_code = ["src/app/**"]
 not_vendored = ["src/contrib/graph*"]
@@ -382,7 +384,7 @@ mutants = ["a1b2c3d4"]   # equivalent mutants, by ID
 
 The sources of a program that a test runs are test code: they are not mutated, and the run says which files it set aside for that reason. So is a header that sits beside the sources of a test program, in a folder that holds no other target's sources, when nothing but test programs includes it. That is right for a test program and wrong for an application that the tests start, as in `add_test(NAME help COMMAND app --help)`. `not_test_code` names the files to mutate all the same.
 
-Code that a project bundles is mutated like its own, and a survivor there says nothing about the project's tests. When mutants are in a folder whose name says third-party code, such as `third_party`, `vendor`, `contrib` or `googletest-1.16.0`, strain warns before it builds the first of them, with the share of the mutants and the `exclude` line that skips the folder. `not_vendored` names the files in such a folder that are the project's own, and ends the warning for them.
+Code that a project bundles is mutated like its own, and a survivor there says nothing about the project's tests. When mutants are in a folder whose name says third-party code, such as `third_party`, `vendor`, `contrib` or `googletest-1.16.0`, mutant_strain warns before it builds the first of them, with the share of the mutants and the `exclude` line that skips the folder. `not_vendored` names the files in such a folder that are the project's own, and ends the warning for them.
 
 `arid` names functions and macros whose calls are not worth mutating, such as logging. A pattern suppresses the operators between the parentheses of a matching call, and what is streamed into it with `<<` up to the end of the statement; the rest of the line is still mutated.
 
@@ -394,7 +396,7 @@ To suppress every mutant on a line, add `// mutate-off` to it.
 
 ## Reports
 
-Written to `strain-report/` in the current folder, or to the folder `--report-dir` names:
+Written to `mutant_strain-report/` in the current folder, or to the folder `--report-dir` names:
 
 - `index.html`: a browsable report, with each source annotated
 - `summary.md`: the score, the files and the survivors, for a CI job summary or a pull request comment
@@ -405,18 +407,18 @@ Written to `strain-report/` in the current folder, or to the folder `--report-di
 
 ## CI
 
-strain's exit status is what a CI job should fail on:
+mutant_strain's exit status is what a CI job should fail on:
 
-- **Non-zero when nothing was tested:** without `--since`, strain exits non-zero when no mutant was generated, because
-  a run that mutated nothing tested nothing.
+- **Non-zero when nothing was tested:** without `--since`, mutant_strain exits non-zero when no mutant was generated,
+  because a run that mutated nothing tested nothing.
 - **Non-zero below `--threshold`.**
 - **`--since` with nothing to mutate passes:** a change that touches no line the tests run has nothing to test. The
   summary then starts with **Nothing was mutation tested** and gives the reason, so the result can't be mistaken for a
   clean one.
 
 **Pipes hide the exit status unless the step says `shell: bash`.** Without a `shell:` key, GitHub Actions runs
-`bash -e`, without `pipefail`, so `mutant_strain run … | tee strain.log` returns the status of `tee` and the step passes
-whatever strain found. With `shell: bash`, GitHub adds `-o pipefail`.
+`bash -e`, without `pipefail`, so `mutant_strain run … | tee mutation.log` returns the status of `tee` and the step
+passes whatever mutant_strain found. With `shell: bash`, GitHub adds `-o pipefail`.
 
 This job tests the lines a pull request changes, puts the summary on the run's page and keeps the full report:
 
@@ -425,7 +427,7 @@ name: Mutation testing
 on: pull_request
 
 jobs:
-  strain:
+  mutation-testing:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -437,32 +439,32 @@ jobs:
       - name: Install
         run: |
           sudo apt-get update && sudo apt-get install -y ninja-build
-          pip install "mutant-strain[tree-sitter] @ git+https://github.com/cpp-best-practices/mutant_strain"
-      - name: Configure a build for strain
+          pip install "mutant_strain[tree-sitter] @ git+https://github.com/cpp-best-practices/mutant_strain"
+      - name: Configure a build for mutant_strain
         run: |
-          cmake -S . -B build-strain -G Ninja \
+          cmake -S . -B build-mutation -G Ninja \
             -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
             -DCMAKE_CXX_FLAGS="--coverage -fsanitize=address,undefined -fno-omit-frame-pointer -D_GLIBCXX_ASSERTIONS -ftrivial-auto-var-init=pattern" \
             -DCMAKE_EXE_LINKER_FLAGS="--coverage -fsanitize=address,undefined"
-          cmake --build build-strain
+          cmake --build build-mutation
       - name: Mutation test
-        shell: bash # adds -o pipefail, so the step fails when strain does, even through tee
+        shell: bash # adds -o pipefail, so the step fails when mutant_strain does, even through tee
         run: |
-          mutant_strain run --build-dir build-strain --ui log --since "origin/${{ github.base_ref }}" --threshold 80 \
-            | tee strain.log
+          mutant_strain run --build-dir build-mutation --ui log --since "origin/${{ github.base_ref }}" --threshold 80 \
+            | tee mutation.log
       - name: Job summary
         if: always()
         shell: bash
         run: |
-          if [ -f strain-report/summary.md ]; then cat strain-report/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
+          if [ -f mutant_strain-report/summary.md ]; then cat mutant_strain-report/summary.md >> "$GITHUB_STEP_SUMMARY"; fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: strain-report
+          name: mutant_strain-report
           path: |
-            strain-report/
-            strain.log
+            mutant_strain-report/
+            mutation.log
 ```
 
 To test everything instead, on a schedule or on pushes to `main`, drop `--since`: the job then also fails when no
@@ -487,7 +489,7 @@ mutant was generated.
   no statements.
 - The engines do not resolve types, so part of the mutants does not compile; they cost a compile each and are reported
   as `compile_error`.
-- Code vendored into the source tree is mutated like the project's own unless `exclude` names it. strain warns
+- Code vendored into the source tree is mutated like the project's own unless `exclude` names it. mutant_strain warns
   only when the name of a folder gives it away.
 - Coverage is read with gcov only: Clang's source-based coverage is not read, and MSVC is not supported.
 
@@ -518,9 +520,9 @@ CI runs more than the tests: formatting and lint (`ruff`), types (`mypy --strict
 limits (`lizard`), copy-paste detection, a fuzz target, and mutation testing of the functions a pull request changes.
 `.github/workflows/ci.yml` has each command, and `requirements-ci.txt` pins the tools.
 
-The code is in `strain/`: `cli.py` reads the options, `runner.py` drives a run, `mutators.py` and the two `*_engine.py`
-files find the mutants, `build.py`, `ctest.py` and `coverage.py` run the tools, and `report.py`, `console.py` and
-`tui.py` show the results. `CLAUDE.md` says how to check a change to the live TUI by looking at it.
+The code is in `mutant_strain/`: `cli.py` reads the options, `runner.py` drives a run, `mutators.py` and the two
+`*_engine.py` files find the mutants, `build.py`, `ctest.py` and `coverage.py` run the tools, and `report.py`,
+`console.py` and `tui.py` show the results. `CLAUDE.md` says how to check a change to the live TUI by looking at it.
 
 When an option changes, `python tools/readme_options.py --write` rewrites the table in this file, and a test fails
 until it has.

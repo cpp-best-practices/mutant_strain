@@ -1,4 +1,4 @@
-"""The git queries strain needs: a clean working tree, the commit it is at and the lines changed since a ref."""
+"""The git queries a run needs: a clean working tree, the commit it is at and the lines changed since a ref."""
 
 import re
 import subprocess

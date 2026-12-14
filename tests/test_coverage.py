@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
-from strain.coverage import (
+from mutant_strain.coverage import (
     FileCoverage,
     FunctionRange,
     GcovCoverage,

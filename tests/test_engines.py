@@ -2,9 +2,9 @@ import unittest
 from typing import TYPE_CHECKING
 from unittest import mock
 
-from strain import cppcheck_engine, mutators, tree_sitter_engine
-from strain.mutators import Engine, apply_mutant, generate_mutants, operator_sites, resolve_engine
-from strain.operator_sites import EngineError, OperatorSite
+from mutant_strain import cppcheck_engine, mutators, tree_sitter_engine
+from mutant_strain.mutators import Engine, apply_mutant, generate_mutants, operator_sites, resolve_engine
+from mutant_strain.operator_sites import EngineError, OperatorSite
 
 # The shared cases are a mixin, so unittest does not run them without an engine; only the type checker sees a TestCase.
 if TYPE_CHECKING:

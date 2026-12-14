@@ -9,16 +9,16 @@ from importlib import metadata
 from pathlib import Path
 from unittest import mock
 
-from strain import version
-from strain.cli import main
-from strain.version import checkout_commit, describe, installed_commit, package_version
+from mutant_strain import version
+from mutant_strain.cli import main
+from mutant_strain.version import checkout_commit, describe, installed_commit, package_version
 
 COMMIT = "e18941d0e28b60fa0376031859a8f7a6e87ba1f9"
 
 
 class PackageVersionTest(unittest.TestCase):
     def test_it_is_the_version_the_package_was_installed_as(self) -> None:
-        self.assertEqual(package_version(), metadata.version("mutant-strain"))
+        self.assertEqual(package_version(), metadata.version("mutant_strain"))
 
     def test_a_copy_that_was_never_installed_does_not_know_its_version(self) -> None:
         with mock.patch.object(metadata, "version", side_effect=metadata.PackageNotFoundError):
@@ -44,14 +44,14 @@ class CheckoutCommitTest(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.root = Path(self._tmp.name)
-        self.package = self.root / "strain"
+        self.package = self.root / "mutant_strain"
         self.package.mkdir()
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
 
     def git(self, *arguments: str) -> str:
-        identity = ("-c", "user.name=strain", "-c", "user.email=strain@example.com")
+        identity = ("-c", "user.name=tester", "-c", "user.email=tester@example.com")
         return subprocess.run(
             ["git", *identity, *arguments], cwd=self.root, check=True, capture_output=True, text=True
         ).stdout.strip()
@@ -66,7 +66,7 @@ class CheckoutCommitTest(unittest.TestCase):
         # As when it is installed into an environment that happens to live inside some repository.
         self.git("init", "-q")
         self.git("commit", "-q", "--allow-empty", "-m", "first")
-        nested = self.root / "environment" / "site-packages" / "strain"
+        nested = self.root / "environment" / "site-packages" / "mutant_strain"
         nested.mkdir(parents=True)
 
         self.assertIsNone(checkout_commit(nested))

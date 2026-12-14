@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from strain.ctest import Scheduling, executables_by_test, list_tests, scheduling, scheduling_of
+from mutant_strain.ctest import Scheduling, executables_by_test, list_tests, scheduling, scheduling_of
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample_project"
 

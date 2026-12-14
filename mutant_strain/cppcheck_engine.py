@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ElementTree
 from collections.abc import Iterator
 from pathlib import Path
 
+from . import NAME
 from .operator_sites import SOURCE_ENCODING, SOURCE_ERRORS, EngineError, LineIndex, OperatorSite
 
 CPPCHECK = "cppcheck"
@@ -54,7 +55,7 @@ def parse_failures(stderr: str) -> list[str]:
 
 def run_dump(source: str) -> str:
     """cppcheck's dump of `source`, analyzed alone in a scratch folder so the project is never touched."""
-    with tempfile.TemporaryDirectory(prefix="strain-cppcheck-") as directory:
+    with tempfile.TemporaryDirectory(prefix=f"{NAME}-cppcheck-") as directory:
         path = Path(directory) / SOURCE_NAME
         path.write_bytes(source.encode(SOURCE_ENCODING, SOURCE_ERRORS))
         try:

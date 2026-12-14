@@ -9,9 +9,11 @@ import zipfile
 from email.message import Message
 from pathlib import Path
 
+from mutant_strain import NAME
+
 ROOT = Path(__file__).resolve().parent.parent
 # What a wheel or an sdist is built from: everything else in the checkout stays out of the distributions.
-DISTRIBUTED = ["pyproject.toml", "README.md", "LICENSE.txt", "strain"]
+DISTRIBUTED = ["pyproject.toml", "README.md", "LICENSE.txt", NAME]
 
 
 def build(kind: str, out: Path) -> Path:
@@ -51,14 +53,14 @@ class WheelTest(unittest.TestCase):
     def tearDownClass(cls) -> None:
         cls.tmp.cleanup()
 
-    def test_the_distribution_name_is_free_on_pypi(self) -> None:
-        # "strain" belongs to an unrelated project on PyPI, so the distribution is named after the repository.
-        self.assertEqual(self.metadata["Name"], "mutant-strain")
+    def test_the_distribution_has_the_name_of_the_package_and_the_command(self) -> None:
+        # Spelled as they are: PyPI takes a hyphen for an underscore, and the name is the same word everywhere.
+        self.assertEqual(self.metadata["Name"], NAME)
 
-    def test_the_wheel_installs_the_strain_package_and_command(self) -> None:
-        self.assertIn("strain/cli.py", self.names)
+    def test_the_wheel_installs_the_package_and_the_command(self) -> None:
+        self.assertIn(f"{NAME}/cli.py", self.names)
         self.assertFalse([name for name in self.names if name.startswith("tests/")])
-        self.assertRegex(self.entry_points, r"(?m)^mutant_strain = strain\.cli:main$")
+        self.assertRegex(self.entry_points, rf"(?m)^{NAME} = {NAME}\.cli:main$")
 
     def test_the_metadata_declares_the_license(self) -> None:
         self.assertEqual(self.metadata["License-Expression"], "Unlicense")
@@ -70,7 +72,7 @@ class WheelTest(unittest.TestCase):
 
     def test_the_metadata_links_to_the_repository(self) -> None:
         urls = self.metadata.get_all("Project-URL") or []
-        self.assertTrue(any("github.com/cpp-best-practices/mutant_strain" in url for url in urls), urls)
+        self.assertTrue(any(f"github.com/cpp-best-practices/{NAME}" in url for url in urls), urls)
 
     def test_the_metadata_has_classifiers_and_keywords(self) -> None:
         classifiers = self.metadata.get_all("Classifier") or []
@@ -83,7 +85,7 @@ class SdistTest(unittest.TestCase):
     def test_the_sdist_carries_the_license_and_readme(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             sdist = build("sdist", Path(tmp))
-            self.assertTrue(sdist.name.startswith("mutant_strain-"), sdist.name)
+            self.assertTrue(sdist.name.startswith(f"{NAME}-"), sdist.name)
             with tarfile.open(sdist) as archive:
                 names = archive.getnames()
             self.assertTrue(any(name.endswith("/LICENSE.txt") for name in names))
