@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TypeVar
 
+from .console import ALL_TESTS
 from .coverage import LineCoverage
 from .mutators import Mutant
 from .report import FileScore, action_items, file_scores
@@ -140,8 +141,8 @@ class LiveState:
         self._init_progress()
 
     def _init_progress(self) -> None:
-        self.test = ""
-        self.test_name = ""
+        # The title of the stage the queue belongs to, as the runner names it.
+        self.stage = ""
         self.queue: list[QueueEntry] = []
         self.current: int | None = None
         self.mutant_started_at: float | None = None
@@ -169,11 +170,10 @@ class LiveState:
 
     # Updates from the run.
 
-    def set_test(self, name: str, number: int, total: int) -> None:
-        """Starts a test with an empty queue, so the title never pairs it with the previous test's mutants."""
+    def set_stage(self, title: str) -> None:
+        """Starts a stage with an empty queue, so its title is never paired with the mutants of the stage before."""
         with self.lock:
-            self.test = f"Test {number}/{total}: {name}"
-            self.test_name = name
+            self.stage = title
             self._set_queue([])
 
     def plan(self, mutants: Sequence[Mutant]) -> None:
@@ -239,7 +239,7 @@ class LiveState:
             self.done = True
             self.paused = False
             self.finished_at = self.clock()
-            self.test_name = "all tests"
+            self.stage = ALL_TESTS
             self._set_queue(
                 [
                     QueueEntry(entry.mutant, entry.state, self.durations.get(entry.mutant.id))

@@ -47,7 +47,7 @@ def make_console() -> "TuiConsole":
 
 def run_two_mutants(console: "TuiConsole") -> None:
     """The console hooks a per-test run makes for one killed and one surviving mutant."""
-    console.test_started("sample_tests", 1, 2)
+    console.stage_started("Test 1/2: sample_tests")
     console.plan([MUTANT, SECOND_MUTANT])
     console.mutant_started(0, SOURCE, MUTANT)
     console.mutant_evaluated(killed(MUTANT, "sample_tests"), SOURCE, LINE_COVERAGE)
@@ -84,7 +84,7 @@ class LiveAppTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_run_view_shows_the_test_the_queue_and_the_running_mutant(self) -> None:
         async with self.app.run_test(size=SIZE) as pilot:
-            self.console.test_started("sample_tests", 1, 2)
+            self.console.stage_started("Test 1/2: sample_tests")
             self.console.plan([MUTANT, SECOND_MUTANT])
             self.console.mutant_started(0, SOURCE, MUTANT)
             self.console.status("[1/2] src/clamp.cpp:3:11 [ror] `<` → `<=`  building…")
@@ -267,10 +267,27 @@ class LiveAppTest(unittest.IsolatedAsyncioTestCase):
         *_, none = (cell for cell in self.app.tally_row(Tally("aor", 2, 2, 0)) if isinstance(cell, Text))
         self.assertEqual((none.plain, none.style), ("0", "dim"))
 
+    async def test_the_header_of_a_per_mutant_run_names_the_baseline_and_then_all_tests(self) -> None:
+        async with self.app.run_test(size=SIZE) as pilot:
+            self.console.stage_started("Baseline 1/2: sample_tests")
+            await self.settle(pilot)
+            self.assertIn("Baseline 1/2: sample_tests", text_of(self.app.query_one(RunHeader).content))
+            self.console.stage_started("Baseline 2/2: other_tests")
+            self.console.stage_started("all tests")
+            self.console.plan([MUTANT, SECOND_MUTANT])
+            self.console.mutant_started(0, SOURCE, MUTANT)
+            self.console.status("[1/2] src/clamp.cpp:3:11 [ror] `<` → `<=`  running sample_tests…")
+            await self.settle(pilot)
+            header = text_of(self.app.query_one(RunHeader).content)
+            self.assertIn("all tests  ·  mutant 1/2", header)
+            self.assertIn("running sample_tests", header)
+            # The last test to be baselined is not the one these mutants belong to.
+            self.assertNotIn("other_tests", header)
+
     async def test_finishing_the_run_opens_with_every_mutant_once(self) -> None:
         async with self.app.run_test(size=SIZE) as pilot:
             run_two_mutants(self.console)
-            self.console.test_started("other_tests", 2, 2)
+            self.console.stage_started("Test 2/2: other_tests")
             self.console.plan([MUTANT])
             self.console.run_finished()
             await self.settle(pilot)
@@ -316,6 +333,13 @@ class TuiConsoleTest(unittest.TestCase):
             console.build_output("[1/2] Building")
         console.line("the report after the interruption")
         self.assertIn("the report after the interruption", console.transcript)
+
+    def test_a_stop_is_seen_before_the_next_stage(self) -> None:
+        console = make_console()
+        console.request_stop()
+        with self.assertRaises(KeyboardInterrupt):
+            console.stage_started("Baseline 1/2: sample_tests")
+        self.assertEqual(console.live_state.stage, "")
 
     def test_a_paused_run_waits_before_the_next_mutant(self) -> None:
         console = make_console()
