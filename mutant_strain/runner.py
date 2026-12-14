@@ -361,6 +361,7 @@ class Runner:
         self.eta: Eta | None = None
         self.mutant_started_at = 0.0
         self.mutant_build_seconds = 0.0
+        self.mutant_tests_run = 0
         self.build_output: list[str] = []
         self.compile_time_candidates: dict[str, set[int]] = {}
         self.runtime_lines: dict[str, set[int]] = {}
@@ -810,19 +811,22 @@ class Runner:
         self.build_times.observe(file, seconds, units)
         self.mutant_build_seconds += seconds
 
-    def start_estimate(self, test_seconds: Sequence[float], files: Sequence[str], units: Sequence[int]) -> None:
-        self.eta = Eta(test_seconds, files, self.build_times, units)
+    def start_estimate(self, tests: Sequence[Sequence[float]], files: Sequence[str], units: Sequence[int]) -> None:
+        """Starts the estimate for mutants that have these baselines of their `tests`, in the order they run."""
+        self.eta = Eta(tests, files, self.build_times, units)
 
     def start_mutant(self, index: int, source: str, mutant: Mutant) -> None:
         self.mutant_started_at = time.monotonic()
         self.mutant_build_seconds = 0.0
+        self.mutant_tests_run = 0
         self.console.mutant_started(index, source, mutant)
 
     def finish_estimate(self, index: int) -> None:
         """Counts mutant `index` as evaluated, so the ETA the console and the events show includes it."""
         if self.eta is None:
             return
-        self.eta.finish(index, time.monotonic() - self.mutant_started_at, self.mutant_build_seconds)
+        seconds = time.monotonic() - self.mutant_started_at
+        self.eta.finish(index, seconds, self.mutant_build_seconds, self.mutant_tests_run)
         self.console.eta_estimated(self.eta.remaining())
 
     def remaining_estimate(self) -> float | None:
@@ -842,6 +846,7 @@ class Runner:
 
     def run_mutated(self, test: str, timeout: float, coverage: FileCoverage, line: int, label: str) -> Outcome:
         self.console.status(f"{label}  running {test}…")
+        self.mutant_tests_run += 1  # pragma: no mutate: a mutant has one test here, so setting counts the same
         return self.classify(ctest.run_test(self.build_dir, test, timeout), coverage, line)
 
     @staticmethod
@@ -952,7 +957,7 @@ class Runner:
         self.warn_about_bundled_code([entry.mutant for entry in planned])
         self.console.plan([entry.mutant for entry in planned])
         self.start_estimate(
-            [duration] * len(planned), [entry.mutant.file for entry in planned], [units(entry) for entry in planned]
+            [[duration]] * len(planned), [entry.mutant.file for entry in planned], [units(entry) for entry in planned]
         )
         return planned
 
@@ -1217,6 +1222,7 @@ class Runner:
         for batch in batches(tests, self.options.jobs, self.scheduling):
             self.console.status(f"{label}  running {', '.join(test.name for test in batch)}…")
             runs = self.run_batch(batch)
+            self.mutant_tests_run += len(batch)
             outcomes += [(test, self.classify(run, test.source.coverage, line)) for test, run in zip(batch, runs)]
             if any(outcome.state in DETECTED_STATES for _, outcome in outcomes):
                 break
@@ -1269,7 +1275,7 @@ class Runner:
         covered = self.cover_mutants(baselined)
         self.plan_covered_mutants(covered)
         self.start_estimate(
-            [sum(test.duration for test in entry.tests) for entry in covered],
+            [[test.duration for test in entry.tests] for entry in covered],
             [entry.planned.mutant.file for entry in covered],
             [entry.units for entry in covered],
         )

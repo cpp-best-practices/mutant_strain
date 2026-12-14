@@ -6,6 +6,7 @@ the first one from its load: the translation units that the mutant compiles agai
 """
 
 import enum
+from collections import Counter, defaultdict
 from collections.abc import Sequence
 
 
@@ -75,52 +76,93 @@ class Eta:
     """The time the mutants not yet evaluated will take.
 
     Their builds take what builds of their files took so far, for the translation units that each of them compiles:
-    `units`, or one each. Their tests take their baseline durations at the pace the tests of the evaluated mutants
-    ran: detection stops at the first test that kills a mutant, so the pace is usually faster than the baselines,
-    and it is measured, so the estimate improves as results arrive.
-    Sums are kept per file, so each update is cheap even with many thousands of mutants.
+    `units`, or one each.
+
+    `tests` holds, for each mutant, the baseline durations of the tests that cover it, in the order they run. They
+    stop at the first test that detects the mutant, so a later test of a mutant is expected only as often as, so
+    far, the tests at each place before it were followed by the next. The tests that are expected run at the pace
+    of those that ran. All of it is measured, so the estimate improves as results arrive.
+
+    Sums are kept per file and per place in the order of the tests, so each update is cheap even with many thousands
+    of mutants.
     """
 
     def __init__(
         self,
-        test_seconds: Sequence[float],
+        tests: Sequence[Sequence[float]],
         files: Sequence[str],
         build_times: BuildTimes,
         units: Sequence[int] | None = None,
     ) -> None:
-        self.test_seconds = list(test_seconds)
+        self.tests = [tuple(each) for each in tests]
         self.files = list(files)
         self.build_times = build_times
         self.loads = [build_times.load(each) for each in units or [1] * len(self.files)]
         self.finished: set[int] = set()
+        # What the tests that ran took, and what the same tests took at their baselines.
         self.spent_testing = 0.0
-        self.done_test_seconds = 0.0
-        self.remaining_test_seconds = sum(self.test_seconds)
+        self.ran_test_seconds = 0.0
+        self.mutants_tested = 0
+        # For each place in the order of the tests, the tests that ran there with another one after them, and how
+        # many of them that one followed.
+        self.followable: Counter[int] = Counter()
+        self.followed: Counter[int] = Counter()
+        # For each place, the baselines of the tests that the unfinished mutants have there. A mutant has a test at
+        # a place only if it has one at each place before it, so the places are in their order.
+        self.remaining_tests: defaultdict[int, float] = defaultdict(float)
         # For each file, the loads of the builds of its mutants that are not finished, summed.
         self.remaining_loads: dict[str, float] = {}
-        for file, load in zip(self.files, self.loads):
+        for file, load, covering in zip(self.files, self.loads, self.tests):
             self.remaining_loads[file] = self.remaining_loads.get(file, 0.0) + load
+            for place, seconds in enumerate(covering):
+                self.remaining_tests[place] += seconds
 
-    def finish(self, index: int, seconds: float, build_seconds: float = 0.0) -> None:
-        """Records that mutant `index` took `seconds`, `build_seconds` of them building; it counts once."""
+    def finish(self, index: int, seconds: float, build_seconds: float = 0.0, tests_run: int = 0) -> None:
+        """Records that mutant `index` took `seconds`, `build_seconds` of them building; it counts once.
+
+        `tests_run` of its tests ran: the first ones.
+        """
         if index in self.finished:
             return
         self.finished.add(index)
         self.spent_testing += max(0.0, seconds - build_seconds)
-        self.done_test_seconds += self.test_seconds[index]
-        self.remaining_test_seconds -= self.test_seconds[index]
+        self.ran_test_seconds += sum(self.tests[index][:tests_run])
+        self.mutants_tested += tests_run > 0
         self.remaining_loads[self.files[index]] -= self.loads[index]
+        for place, baseline in enumerate(self.tests[index]):
+            self.remaining_tests[place] -= baseline
+        for place in range(min(tests_run, len(self.tests[index]) - 1)):
+            self.followable[place] += 1
+            self.followed[place] += place + 1 < tests_run
 
     def pace(self) -> float:
-        """Seconds of testing per second of baseline so far; 1 until a test with a baseline has run."""
-        return self.spent_testing / self.done_test_seconds if self.done_test_seconds > 0.0 else 1.0
+        """Seconds of testing per second of baseline of the tests that ran; 1 until a test with a baseline has run."""
+        return self.spent_testing / self.ran_test_seconds if self.ran_test_seconds > 0.0 else 1.0
+
+    def goes_on(self, place: int) -> float:
+        """The share of the tests at `place` in the order that the next test of their mutant followed.
+
+        One test of either kind is counted before the first, so a few results do not settle it.
+        """
+        return (self.followed[place] + 1) / (self.followable[place] + 2)
+
+    def reached(self) -> float:
+        """The share of the mutants that ran a test at all: the others did not build, or their outcome was known.
+
+        One mutant that ran a test is counted before the first.
+        """
+        return (self.mutants_tested + 1) / (len(self.finished) + 1)
 
     def remaining(self) -> float | None:
         """Seconds until every mutant is evaluated, or None before the first one is."""
         if not self.finished:
             return None
         builds = sum(self.build_times.seconds_for(file, max(0.0, load)) for file, load in self.remaining_loads.items())
-        return builds + max(0.0, self.remaining_test_seconds) * self.pace()
+        chance, expected = self.reached(), 0.0
+        for place, seconds in self.remaining_tests.items():
+            expected += max(0.0, seconds) * chance
+            chance *= self.goes_on(place)
+        return builds + expected * self.pace()
 
 
 def format_eta(seconds: float) -> str:

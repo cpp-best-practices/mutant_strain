@@ -148,6 +148,7 @@ class ParallelTestsTest(unittest.TestCase):
         self.runner.build_mutant = lambda planned, targets, label: None  # type: ignore[method-assign]
         self.runner.targets_for = lambda tests: []  # type: ignore[method-assign]
         self.runner.scheduling = {}
+        self.runner.mutant_tests_run = 0
         source = mock.Mock()
         source.coverage.lines = {}
         self.entry = covered(MUTANT, 0.1, 0.2, 0.3, 0.4)
@@ -310,7 +311,7 @@ class RunMutantsTest(unittest.TestCase):
             self.steps.mock_calls[:3],
             [
                 mock.call.plan_covered_mutants(covered_mutants),
-                mock.call.start_estimate([2.5, 2.0], ["src/a.cpp", "include/a.hpp"], [1, 7]),
+                mock.call.start_estimate([[0.5, 2.0], [2.0]], ["src/a.cpp", "include/a.hpp"], [1, 7]),
                 mock.call.start_mutant(0, "the source of src/a.cpp", MUTANT),
             ],
         )
@@ -367,11 +368,112 @@ class EstimateTest(unittest.TestCase):
         self.assertEqual(self.runner.mutant_build_seconds, 10.0)
 
     def test_an_estimate_starts_with_the_tests_the_files_and_the_translation_units_of_the_mutants(self) -> None:
-        self.runner.start_estimate([0.5, 2.0], ["src/a.cpp", "include/a.hpp"], [1, 3])
+        self.runner.start_estimate([[0.5], [0.5, 2.0]], ["src/a.cpp", "include/a.hpp"], [1, 3])
         eta = self.runner.eta
         assert eta is not None
-        self.assertEqual((eta.test_seconds, eta.files, eta.loads), ([0.5, 2.0], ["src/a.cpp", "include/a.hpp"], [1, 2]))
+        self.assertEqual(eta.tests, [(0.5,), (0.5, 2.0)])
+        self.assertEqual((eta.files, eta.loads), (["src/a.cpp", "include/a.hpp"], [1, 2]))
         self.assertIs(eta.build_times, self.runner.build_times)
+
+    def test_a_mutant_starts_with_no_build_and_no_test_and_the_console_is_told(self) -> None:
+        console = self.runner.console = mock.Mock()
+        self.runner.mutant_build_seconds, self.runner.mutant_tests_run = 3.0, 2
+        with mock.patch("mutant_strain.runner.time.monotonic", return_value=100.0):
+            self.runner.start_mutant(4, "the source", MUTANT)
+        self.assertEqual(
+            (self.runner.mutant_started_at, self.runner.mutant_build_seconds, self.runner.mutant_tests_run),
+            (100.0, 0.0, 0),
+        )
+        console.mutant_started.assert_called_once_with(4, "the source", MUTANT)
+
+    def test_a_finished_mutant_tells_the_estimate_its_time_its_build_and_its_tests_and_the_console_what_is_left(
+        self,
+    ) -> None:
+        console = self.runner.console = mock.Mock()
+        eta = self.runner.eta = mock.Mock()
+        eta.remaining.return_value = 42.0
+        self.runner.mutant_started_at, self.runner.mutant_build_seconds = 100.0, 2.0
+        self.runner.mutant_tests_run = 3
+        with mock.patch("mutant_strain.runner.time.monotonic", return_value=107.5):
+            self.runner.finish_estimate(4)
+        eta.finish.assert_called_once_with(4, 7.5, 2.0, 3)
+        console.eta_estimated.assert_called_once_with(42.0)
+
+    def test_without_an_estimate_a_finished_mutant_tells_nothing(self) -> None:
+        console = self.runner.console = mock.Mock()
+        self.runner.eta = None
+        self.runner.finish_estimate(4)
+        console.eta_estimated.assert_not_called()
+
+
+class RunTheTestsOfAMutantTest(unittest.TestCase):
+    """The tests that run on a built mutant, each counted for the estimate."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.runner.build_dir = Path("/build")
+        self.runner.options = RunOptions(jobs=1)
+        self.source = mock.Mock()
+        self.source.coverage = mock.sentinel.coverage
+        self.planned = PlannedMutant(self.source, Suppressions(), MUTANT)
+        self.tests = [CoveringTest(name, 0.5, self.source) for name in ("quick", "middle", "slow")]
+        self.survived = Outcome(MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, "0.50s, not_detected")
+        self.killed = Outcome(MutantState.KILLED, None, "0.50s")
+        self.runner.mutant_tests_run = 0
+
+    def run_until_detected(self, *outcomes: Outcome) -> list[tuple[CoveringTest, Outcome]]:
+        runs = [mock.Mock(name=f"run {number}") for number, _ in enumerate(outcomes)]
+        self.run_batch = self.runner.run_batch = mock.Mock(side_effect=[[run] for run in runs])  # type: ignore[method-assign]
+        self.classify = self.runner.classify = mock.Mock(side_effect=outcomes)  # type: ignore[method-assign]
+        found = self.runner.run_until_detected(self.planned, self.tests, "the label")
+        self.assertEqual(
+            self.classify.call_args_list,
+            [mock.call(run, mock.sentinel.coverage, MUTANT.line) for run in runs[: len(found)]],
+        )
+        return found
+
+    def test_the_tests_run_in_their_order_until_one_detects_the_mutant(self) -> None:
+        found = self.run_until_detected(self.survived, self.killed, self.killed)
+        self.assertEqual(found, [(self.tests[0], self.survived), (self.tests[1], self.killed)])
+        self.assertEqual(self.run_batch.call_args_list, [mock.call([self.tests[0]]), mock.call([self.tests[1]])])
+        self.assertEqual(
+            self.console.status.call_args_list,
+            [mock.call("the label  running quick…"), mock.call("the label  running middle…")],
+        )
+
+    def test_a_mutant_that_no_test_detects_runs_them_all(self) -> None:
+        found = self.run_until_detected(self.survived, self.survived, self.survived)
+        self.assertEqual([test.name for test, _ in found], ["quick", "middle", "slow"])
+
+    def test_each_test_that_ran_is_counted_for_the_estimate(self) -> None:
+        self.run_until_detected(self.survived, self.killed, self.killed)
+        self.assertEqual(self.runner.mutant_tests_run, 2)
+        self.run_until_detected(self.survived, self.survived, self.survived)
+        self.assertEqual(self.runner.mutant_tests_run, 5)
+
+    def test_with_jobs_the_tests_of_a_batch_run_together_and_all_of_them_count(self) -> None:
+        self.runner.options = RunOptions(jobs=2)
+        self.runner.__dict__["scheduling"] = {}
+        self.run_batch = self.runner.run_batch = mock.Mock(  # type: ignore[method-assign]
+            side_effect=[[mock.sentinel.first, mock.sentinel.second], [mock.sentinel.third]]
+        )
+        self.runner.classify = mock.Mock(side_effect=[self.survived, self.killed, self.killed])  # type: ignore[method-assign]
+        found = self.runner.run_until_detected(self.planned, self.tests, "the label")
+        self.assertEqual(found, [(self.tests[0], self.survived), (self.tests[1], self.killed)])
+        self.run_batch.assert_called_once_with(self.tests[:2])
+        self.console.status.assert_called_once_with("the label  running quick, middle…")
+        self.assertEqual(self.runner.mutant_tests_run, 2)
+
+    def test_the_one_test_of_the_per_test_strategy_is_announced_run_classified_and_counted(self) -> None:
+        self.classify = self.runner.classify = mock.Mock(return_value=self.killed)  # type: ignore[method-assign]
+        with mock.patch("mutant_strain.runner.ctest.run_test", return_value=mock.sentinel.run) as run_test:
+            outcome = self.runner.run_mutated("unit", 10.0, mock.sentinel.coverage, 3, "the label")
+        self.assertIs(outcome, self.killed)
+        self.console.status.assert_called_once_with("the label  running unit…")
+        run_test.assert_called_once_with(Path("/build"), "unit", 10.0)
+        self.classify.assert_called_once_with(mock.sentinel.run, mock.sentinel.coverage, 3)
+        self.assertEqual(self.runner.mutant_tests_run, 1)
 
 
 class RunTestTest(unittest.TestCase):
@@ -466,7 +568,7 @@ class PlanTest(unittest.TestCase):
         self.assertEqual([entry.mutant for entry in planned], [self.slow, self.fast])
         self.console.plan.assert_called_once_with([self.slow, self.fast])
         self.plan_mutants.assert_called_once_with(mock.sentinel.sources, ["unit_tests"])
-        self.start_estimate.assert_called_once_with([0.5, 0.5], ["src/a.cpp", "src/b.cpp"], [1, 1])
+        self.start_estimate.assert_called_once_with([[0.5], [0.5]], ["src/a.cpp", "src/b.cpp"], [1, 1])
 
     def test_by_cost_the_mutants_that_rebuild_the_fewest_translation_units_of_the_target_of_the_test_come_first(
         self,
@@ -476,7 +578,7 @@ class PlanTest(unittest.TestCase):
         planned = self.plan_test(Order.COST, {"a.cpp of ['unit_tests']": 1, "b.cpp of ['unit_tests']": 7})
 
         self.assertEqual([entry.mutant for entry in planned], [self.slow, self.fast])
-        self.start_estimate.assert_called_once_with([0.5, 0.5], ["src/a.cpp", "src/b.cpp"], [1, 7])
+        self.start_estimate.assert_called_once_with([[0.5], [0.5]], ["src/a.cpp", "src/b.cpp"], [1, 7])
 
     def test_by_cost_the_mutants_of_the_file_that_builds_fastest_come_first_once_builds_are_timed(self) -> None:
         self.runner.build_times = BuildTimes()
@@ -1389,6 +1491,7 @@ class NewRunnerTest(unittest.TestCase):
             "eta": None,
             "mutant_started_at": 0.0,
             "mutant_build_seconds": 0.0,
+            "mutant_tests_run": 0,
             "build_output": [],
             "compile_time_candidates": {},
             "runtime_lines": {},
