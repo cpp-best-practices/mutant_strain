@@ -132,12 +132,31 @@ def _short_function_name(function: str) -> str:
     return f"{function.partition('(')[0]}()"
 
 
-def _pseudo_tested_functions(scored: Sequence[CombinedResult]) -> list[str]:
-    detected: dict[str, bool] = {}
+# How many mutants must survive in a function, with none detected, before it is called pseudo-tested. One is one
+# operator that no test tells from another: a test that expects `true` of `a && b` passes with `||` as well, and
+# still checks the result.
+PSEUDO_TESTED_SURVIVORS = 2
+
+
+def _by_function(scored: Sequence[CombinedResult]) -> dict[str, list[CombinedResult]]:
+    """The scored mutants of each function that is known by name."""
+    by_function: dict[str, list[CombinedResult]] = {}
     for entry in scored:
         if entry.function is not None:
-            detected[entry.function] = detected.get(entry.function, False) or entry.state is not MutantState.SURVIVED
-    return [function for function, killed in detected.items() if not killed]
+            by_function.setdefault(entry.function, []).append(entry)
+    return by_function
+
+
+def _is_pseudo_tested(entries: Sequence[CombinedResult]) -> bool:
+    survive = all(entry.state is MutantState.SURVIVED for entry in entries)
+    return survive and len(entries) >= PSEUDO_TESTED_SURVIVORS
+
+
+def _alone_in_its_function(entry: CombinedResult, by_function: Mapping[str, Sequence[CombinedResult]]) -> str:
+    """Says of a survivor that nothing else was measured of its function, which then gets no line of its own."""
+    if entry.function is None or len(by_function[entry.function]) > 1:
+        return ""
+    return f", the only mutant tested in {_short_function_name(entry.function)}"
 
 
 def _tests_that_kill_nothing(scored: Sequence[CombinedResult], spared: Collection[str]) -> list[str]:
@@ -153,17 +172,21 @@ def action_items(combined: Sequence[CombinedResult], limit: int | None, spared: 
     what such a test detects is unknown, so it is not said to kill nothing.
     """
     scored = [entry for entry in combined if entry.state in SCORED_STATES]
+    by_function = _by_function(scored)
     items = [
         *(
-            f"{_short_function_name(function)} is pseudo-tested: nothing checks its result"
-            for function in _pseudo_tested_functions(scored)
+            f"{_short_function_name(function)} is pseudo-tested: {len(entries)} mutants survive in it and none is "
+            "detected, so nothing checks its result"
+            for function, entries in by_function.items()
+            if _is_pseudo_tested(entries)
         ),
         *(
             f"test {test} kills nothing: its assertions never fail on a mutant"
             for test in _tests_that_kill_nothing(scored, spared)
         ),
         *(
-            f"{entry.mutant.file}:{entry.mutant.line} {_change(entry)} survived{_survivor_label(entry)}: {hint(entry)}"
+            f"{entry.mutant.file}:{entry.mutant.line} {_change(entry)} survived{_survivor_label(entry)}"
+            f"{_alone_in_its_function(entry, by_function)}: {hint(entry)}"
             for entry in scored
             if entry.state is MutantState.SURVIVED
         ),

@@ -148,12 +148,11 @@ sample_project/src/sample.cpp:11:44: warning: survived [lcr] `&&` → `||` (not_
   · hotspot: clamp_to_zero() in sample.cpp has 2 survivors: 2 not_reached
 
 ▸ Action items
-  1. clamp_to_zero() is pseudo-tested: nothing checks its result
-  2. both() is pseudo-tested: nothing checks its result
-  3. test other_tests kills nothing: its assertions never fail on a mutant
-  4. src/sample.cpp:7 `<` → `<=` survived (not_reached): add a test input that takes the other branch
-  5. src/sample.cpp:7 `<` → `>=` survived (not_reached): add a test input that takes the other branch
-  6. src/sample.cpp:11 `&&` → `||` survived (not_reached): add a test input that takes the other branch
+  1. clamp_to_zero() is pseudo-tested: 2 mutants survive in it and none is detected, so nothing checks its result
+  2. test other_tests kills nothing: its assertions never fail on a mutant
+  3. src/sample.cpp:7 `<` → `<=` survived (not_reached): add a test input that takes the other branch
+  4. src/sample.cpp:7 `<` → `>=` survived (not_reached): add a test input that takes the other branch
+  5. src/sample.cpp:11 `&&` → `||` survived (not_reached), the only mutant tested in both(): add a test input that takes the other branch
 
 ▸ Files
   src/sample.cpp   40.0%   8 mutants  2 detected  3 survived
@@ -175,7 +174,8 @@ detects it. It counts once in the summary, however many tests were given it: the
 mutants on the lines that test executes.
 
 **Action items** come first when you read a run: a function that is *pseudo-tested* is executed by the tests, and none
-of its mutants is detected, so nothing checks what it returns.
+of its mutants is detected, so nothing checks what it returns. It takes two surviving mutants or more to say so. A
+single survivor shows one case that no test has, and its own line says that it is all that was tested of its function.
 
 With many survivors, start with the **patterns**. They group survivors that make the same kind of change in the same
 file, such as every `&&` → `||` or every comparison moved by one at its limit, and each group names the test that would

@@ -98,11 +98,88 @@ class ConsoleOutputTest(unittest.TestCase):
         self.assertEqual(
             action_items(combined, limit=None),
             [
-                "clamp() is pseudo-tested: nothing checks its result",
                 "test t1 kills nothing: its assertions never fail on a mutant",
-                "src/math.cpp:4 `<` → `<=` survived (not_reached): add a test input that takes the other branch",
+                "src/math.cpp:4 `<` → `<=` survived (not_reached), the only mutant tested in clamp(): "
+                "add a test input that takes the other branch",
                 "src/math.cpp:13 `&&` → `||` survived: add a test where `&&` and `||` give different results",
             ],
+        )
+
+    def survivors_in(self, function: str, *mutants: Mutant) -> list[MutantResult]:
+        return [result(mutant, "t", MutantState.SURVIVED, function=function) for mutant in mutants]
+
+    def test_a_function_is_pseudo_tested_when_two_mutants_survive_in_it_and_none_is_detected(self) -> None:
+        combined = combine(
+            [*self.survivors_in("clamp(int)", LESS, PLUS), result(AND, "t", MutantState.KILLED, function="both(bool)")]
+        )
+        self.assertEqual(
+            action_items(combined, limit=None),
+            [
+                "clamp() is pseudo-tested: 2 mutants survive in it and none is detected, so nothing checks its result",
+                "src/math.cpp:4 `<` → `<=` survived: add a test where `<` and `<=` give different results",
+                "src/math.cpp:9 `+` → `-` survived: assert the computed value",
+            ],
+        )
+
+    def test_the_line_of_a_pseudo_tested_function_counts_its_survivors(self) -> None:
+        [first, *_] = action_items(combine(self.survivors_in("clamp(int)", LESS, PLUS, AND)), limit=None)
+        self.assertEqual(
+            first,
+            "clamp() is pseudo-tested: 3 mutants survive in it and none is detected, so nothing checks its result",
+        )
+
+    def test_one_surviving_mutant_does_not_make_a_function_pseudo_tested(self) -> None:
+        # One `&&` that can be `||` shows a case no test has, not that nothing checks what the function returns.
+        items = action_items(combine(self.survivors_in("both(bool, bool)", AND)), limit=None)
+        self.assertEqual(
+            items,
+            [
+                "test t kills nothing: its assertions never fail on a mutant",
+                "src/math.cpp:13 `&&` → `||` survived, the only mutant tested in both(): "
+                "add a test where `&&` and `||` give different results",
+            ],
+        )
+
+    def test_a_function_with_a_detected_mutant_is_not_pseudo_tested_whatever_survives_in_it(self) -> None:
+        combined = combine(
+            [*self.survivors_in("clamp(int)", LESS, PLUS), result(AND, "t", MutantState.TIMEOUT, function="clamp(int)")]
+        )
+        self.assertEqual(
+            action_items(combined, limit=None),
+            [
+                "src/math.cpp:4 `<` → `<=` survived: add a test where `<` and `<=` give different results",
+                "src/math.cpp:9 `+` → `-` survived: assert the computed value",
+            ],
+        )
+
+    def test_a_survivor_beside_a_detected_mutant_of_its_function_is_not_the_only_one_tested(self) -> None:
+        combined = combine(
+            [*self.survivors_in("clamp(int)", LESS), result(PLUS, "t", MutantState.KILLED, function="clamp(int)")]
+        )
+        self.assertEqual(
+            action_items(combined, limit=None),
+            ["src/math.cpp:4 `<` → `<=` survived: add a test where `<` and `<=` give different results"],
+        )
+
+    def test_a_mutant_that_did_not_build_is_not_one_that_was_tested(self) -> None:
+        combined = combine(
+            [
+                *self.survivors_in("clamp(int)", LESS),
+                result(PLUS, "t", MutantState.COMPILE_ERROR, function="clamp(int)"),
+                result(AND, "t", MutantState.KILLED, function="both(bool)"),
+            ]
+        )
+        self.assertEqual(
+            action_items(combined, limit=None),
+            [
+                "src/math.cpp:4 `<` → `<=` survived, the only mutant tested in clamp(): "
+                "add a test where `<` and `<=` give different results"
+            ],
+        )
+
+    def test_a_killed_mutant_that_is_the_only_one_of_its_function_gets_no_line(self) -> None:
+        self.assertEqual(
+            action_items(combine([result(AND, "t", MutantState.KILLED, function="both(bool)")]), limit=None), []
         )
 
     def test_a_test_that_was_not_given_every_mutant_is_not_said_to_kill_nothing(self) -> None:
