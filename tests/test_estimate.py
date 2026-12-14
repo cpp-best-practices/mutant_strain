@@ -1,12 +1,24 @@
+import json
 import random
 import unittest
+from pathlib import Path
 
 from mutant_strain.estimate import BuildTimes, Eta, build_load, format_eta
 
 # The ETA after 10% of the mutants must be within this fraction of the time the rest really take.
 ETA_TOLERANCE = 0.25
+# A run of the default strategy that was recorded: the 1,686 mutants of double-conversion, with its nine tests, in
+# the order they ran. Each mutant has the index of its file, the translation units that its build compiled, the
+# indices of the baselines of its covering tests, the milliseconds that its build and all of it took, and how many
+# of its tests ran.
+RECORDED_RUN = Path(__file__).parent / "fixtures" / "eta" / "double_conversion.json"
+# In that run the ETA must be within this fraction of the time the rest really took, from a tenth of the mutants on
+# and until a twentieth of them is left.
+RECORDED_RUN_TOLERANCE = 0.3
 BUILD_SECONDS = {"src/lexer.cpp": 2.0, "src/parser.cpp": 5.0, "src/codegen.cpp": 9.0}
-SURVIVOR_SHARE = 0.3
+# How often the next test of a mutant runs, after its first, its second and so on: most mutants are detected by their
+# first test, and one that two tests left undetected is seldom detected by a third.
+GOES_ON = (0.25, 0.7, 0.95, 1.0, 1.0)
 
 
 class SimulatedMutant:
@@ -14,11 +26,14 @@ class SimulatedMutant:
 
     def __init__(self, generator: random.Random) -> None:
         self.file = generator.choice(sorted(BUILD_SECONDS))
-        self.test_seconds = sum(generator.uniform(0.1, 30.0) for _ in range(generator.randint(1, 6)))
+        self.tests = tuple(sorted(generator.uniform(0.1, 30.0) for _ in range(generator.randint(1, 6))))
         self.build = BUILD_SECONDS[self.file] * generator.uniform(0.9, 1.1)
-        # A survivor runs every covering test; a killed mutant stops early, at a test somewhere along the way.
-        survives = generator.random() < SURVIVOR_SHARE
-        self.testing = self.test_seconds * (generator.uniform(0.95, 1.05) if survives else generator.uniform(0.1, 0.8))
+        # The tests run with the fastest first, and the first one that detects the mutant is the last one that runs.
+        # A test with a mutant takes about what it took without.
+        self.tests_run = 1
+        while self.tests_run < len(self.tests) and generator.random() < GOES_ON[self.tests_run - 1]:
+            self.tests_run += 1
+        self.testing = sum(self.tests[: self.tests_run]) * generator.uniform(0.9, 1.1)
 
 
 class BuildTimesTest(unittest.TestCase):
@@ -95,21 +110,77 @@ class BuildLoadTest(unittest.TestCase):
 
 class EtaTest(unittest.TestCase):
     def test_no_estimate_before_the_first_mutant(self) -> None:
-        self.assertIsNone(Eta([1.0, 2.0], ["a.cpp", "a.cpp"], BuildTimes()).remaining())
+        self.assertIsNone(Eta([(1.0,), (2.0,)], ["a.cpp", "a.cpp"], BuildTimes()).remaining())
 
     def test_the_remaining_tests_run_at_the_pace_measured_so_far_and_builds_take_what_they_took(self) -> None:
         builds = BuildTimes()
-        eta = Eta([2.0, 4.0, 6.0], ["a.cpp", "a.cpp", "b.cpp"], builds)
+        eta = Eta([(2.0,), (4.0,), (6.0,)], ["a.cpp", "a.cpp", "b.cpp"], builds)
         builds.observe("a.cpp", 3.0)
         # The test of the first mutant took a quarter of its baseline: the rest take a quarter of theirs, plus a 3s
         # build each.
-        eta.finish(0, 3.5, build_seconds=3.0)
+        eta.finish(0, 3.5, build_seconds=3.0, tests_run=1)
         self.assertEqual(eta.pace(), 0.25)
         self.assertEqual(eta.remaining(), 3.0 + 1.0 + 3.0 + 1.5)
 
+    def test_tests_that_take_less_than_a_second_set_the_pace_as_well(self) -> None:
+        eta = Eta([(0.5,), (0.5,)], ["a.cpp", "a.cpp"], BuildTimes())
+        eta.finish(0, 0.25, tests_run=1)
+        self.assertEqual(eta.pace(), 0.5)
+
+    def test_the_pace_is_that_of_the_tests_that_ran_and_not_of_those_a_detection_spared(self) -> None:
+        eta = Eta([(2.0, 50.0), (2.0,)], ["a.cpp", "a.cpp"], BuildTimes())
+        self.assertEqual(eta.pace(), 1.0)
+        eta.finish(0, 3.0, tests_run=1)
+        self.assertEqual(eta.pace(), 1.5)
+        self.assertEqual(eta.remaining(), 3.0)
+
+    def test_the_second_test_of_a_mutant_is_expected_as_often_as_a_second_test_followed_a_first(self) -> None:
+        eta = Eta([(1.0, 9.0)] * 4, ["a.cpp"] * 4, BuildTimes())
+        self.assertEqual(eta.goes_on(0), 1 / 2)
+        eta.finish(0, 1.0, tests_run=1)
+        # With the test that is counted on either side before the first, one first test of three was followed.
+        self.assertEqual(eta.goes_on(0), 1 / 3)
+        self.assertAlmostEqual(eta.remaining() or 0.0, 3 * (1.0 + 9.0 / 3))
+        eta.finish(1, 10.0, tests_run=2)
+        self.assertEqual(eta.goes_on(0), 2 / 4)
+        self.assertAlmostEqual(eta.remaining() or 0.0, 2 * (1.0 + 9.0 / 2))
+
+    def test_each_place_in_the_order_of_the_tests_has_its_own_share_of_tests_that_were_followed(self) -> None:
+        eta = Eta([(1.0, 2.0, 8.0)] * 4, ["a.cpp"] * 4, BuildTimes())
+        eta.finish(0, 1.0, tests_run=1)
+        eta.finish(1, 1.0, tests_run=1)
+        eta.finish(2, 11.0, tests_run=3)
+        # One first test of three was followed by the second, and the one second test by the third.
+        self.assertEqual((eta.goes_on(0), eta.goes_on(1), eta.goes_on(2)), (2 / 5, 2 / 3, 1 / 2))
+        self.assertAlmostEqual(eta.remaining() or 0.0, 1.0 + 2.0 * 2 / 5 + 8.0 * 2 / 5 * 2 / 3)
+
+    def test_the_last_test_of_a_mutant_has_no_test_to_be_followed_by(self) -> None:
+        eta = Eta([(1.0,), (1.0, 5.0), (1.0, 5.0)], ["a.cpp"] * 3, BuildTimes())
+        eta.finish(0, 1.0, tests_run=1)
+        self.assertEqual(eta.goes_on(0), 1 / 2)
+        eta.finish(1, 6.0, tests_run=2)
+        self.assertEqual((eta.goes_on(0), eta.goes_on(1)), (2 / 3, 1 / 2))
+        self.assertAlmostEqual(eta.remaining() or 0.0, 1.0 + 5.0 * 2 / 3)
+
+    def test_a_mutant_that_ran_no_test_says_nothing_of_how_often_a_test_is_followed(self) -> None:
+        eta = Eta([(1.0, 5.0)] * 2, ["a.cpp"] * 2, BuildTimes())
+        eta.finish(0, 0.0)
+        self.assertEqual(eta.goes_on(0), 1 / 2)
+
+    def test_a_mutant_that_ran_no_test_makes_the_tests_of_the_rest_as_much_less_likely(self) -> None:
+        eta = Eta([(4.0,)] * 4, ["a.cpp"] * 4, BuildTimes())
+        self.assertEqual(eta.reached(), 1.0)
+        # It did not build, or its outcome was known: of two mutants, with one counted before the first, one ran.
+        eta.finish(0, 0.0)
+        self.assertEqual(eta.reached(), 1 / 2)
+        self.assertEqual(eta.remaining(), 3 * 4.0 / 2)
+        eta.finish(1, 4.0, tests_run=1)
+        self.assertEqual(eta.reached(), 2 / 3)
+        self.assertAlmostEqual(eta.remaining() or 0.0, 2 * 4.0 * 2 / 3)
+
     def test_the_builds_that_remain_take_in_proportion_to_the_translation_units_they_compile(self) -> None:
         builds = BuildTimes(jobs=2)
-        eta = Eta([0.0, 0.0, 0.0, 0.0], ["a.cpp", "a.hpp", "b.hpp", "a.cpp"], builds, units=[1, 3, 5, 1])
+        eta = Eta([(), (), (), ()], ["a.cpp", "a.hpp", "b.hpp", "a.cpp"], builds, units=[1, 3, 5, 1])
         builds.observe("a.cpp", 2.0)
         eta.finish(0, 2.0, build_seconds=2.0)
         # A translation unit builds in 2s: three of them, two at a time, in 4s, and five in 6s.
@@ -121,26 +192,46 @@ class EtaTest(unittest.TestCase):
         self.assertEqual(eta.remaining(), 3 * 2.25 + 2.0)
 
     def test_a_mutant_finished_twice_counts_once(self) -> None:
-        eta = Eta([2.0, 2.0], ["a.cpp", "a.cpp"], BuildTimes())
-        eta.finish(0, 1.0)
-        eta.finish(0, 1.0)
+        eta = Eta([(2.0,), (2.0,)], ["a.cpp", "a.cpp"], BuildTimes())
+        eta.finish(0, 1.0, tests_run=1)
+        eta.finish(0, 1.0, tests_run=1)
         self.assertEqual(eta.remaining(), 1.0)
-        eta.finish(1, 1.0)
+        eta.finish(1, 1.0, tests_run=1)
         self.assertEqual(eta.remaining(), 0.0)
 
     def test_eta_after_a_tenth_of_the_mutants_is_close_to_the_real_remaining_time(self) -> None:
         generator = random.Random(42)  # noqa: S311 - a reproducible simulation, not a secret
-        mutants = sorted((SimulatedMutant(generator) for _ in range(1000)), key=lambda mutant: mutant.test_seconds)
+        # The cheapest first, as a run orders them: the first tenth has few tests each, and the rest have many.
+        mutants = sorted((SimulatedMutant(generator) for _ in range(1000)), key=lambda mutant: sum(mutant.tests))
         builds = BuildTimes()
-        eta = Eta([mutant.test_seconds for mutant in mutants], [mutant.file for mutant in mutants], builds)
+        eta = Eta([mutant.tests for mutant in mutants], [mutant.file for mutant in mutants], builds)
         tenth = len(mutants) // 10
         for index, mutant in enumerate(mutants[:tenth]):
             builds.observe(mutant.file, mutant.build)
-            eta.finish(index, mutant.build + mutant.testing, build_seconds=mutant.build)
+            eta.finish(index, mutant.build + mutant.testing, mutant.build, mutant.tests_run)
         actual = sum(mutant.build + mutant.testing for mutant in mutants[tenth:])
         estimate = eta.remaining()
         assert estimate is not None
         self.assertLess(abs(estimate - actual) / actual, ETA_TOLERANCE, f"ETA {estimate:.0f}s, really {actual:.0f}s")
+
+
+class RecordedRunTest(unittest.TestCase):
+    def test_the_eta_of_a_recorded_run_stays_close_to_the_time_that_really_remained(self) -> None:
+        run = json.loads(RECORDED_RUN.read_text())
+        mutants = run["mutants"]
+        files = [run["files"][file] for file, *_ in mutants]
+        builds = BuildTimes(run["jobs"])
+        tests = [[run["baselines"][test] for test in covering] for _, _, covering, *_ in mutants]
+        eta = Eta(tests, files, builds, [units for _, units, *_ in mutants])
+        remaining = sum(milliseconds for *_, milliseconds, _ in mutants) / 1000
+        worst = 0.0
+        for index, (_, units, _, build, milliseconds, tests_run) in enumerate(mutants):
+            builds.observe(files[index], build / 1000, units)
+            eta.finish(index, milliseconds / 1000, build / 1000, tests_run)
+            remaining -= milliseconds / 1000
+            if len(mutants) // 10 <= index + 1 <= len(mutants) - len(mutants) // 20:
+                worst = max(worst, abs((eta.remaining() or 0.0) - remaining) / remaining)
+        self.assertLess(worst, RECORDED_RUN_TOLERANCE)
 
 
 class FormatEtaTest(unittest.TestCase):
