@@ -1,6 +1,7 @@
-"""atheris fuzz target: the lexer engine reads any source, and every mutant it finds applies where it says it does.
+"""atheris fuzz target: an engine reads any source, and every mutant it finds applies where it says it does.
 
-So does every call an `arid` pattern suppresses.
+So does every call an `arid` pattern suppresses. The engines are the lexer and, where its packages are installed as
+they are in CI, tree-sitter; cppcheck is a program of its own that reads a file, and is not fuzzed here.
 
 Run it as `python fuzz/fuzz_mutators.py -max_total_time=60`; any libFuzzer option works.
 
@@ -17,7 +18,9 @@ import atheris
 
 with atheris.instrument_imports():
     from mutant_strain.lexer import tokenize
-    from mutant_strain.mutators import Engine, apply_mutant, generate_mutants, suppressions
+    from mutant_strain.mutators import Engine, apply_mutant, engine_is_available, generate_mutants, suppressions
+
+ENGINES = [engine for engine in (Engine.LEXER, Engine.TREE_SITTER) if engine_is_available(engine)]
 
 
 def check_tokens_lie_in_the_source(source: str) -> None:
@@ -26,8 +29,8 @@ def check_tokens_lie_in_the_source(source: str) -> None:
             raise AssertionError(f"token {token!r} is not at its offset")
 
 
-def check_mutants_replace_only_their_operator(source: str) -> None:
-    for mutant in generate_mutants("fuzz.cpp", source, engine=Engine.LEXER):
+def check_mutants_replace_only_their_operator(source: str, engine: Engine) -> None:
+    for mutant in generate_mutants("fuzz.cpp", source, engine=engine):
         mutated = apply_mutant(source, mutant)
         end = mutant.offset + len(mutant.replacement)
         original_end = mutant.offset + len(mutant.original)
@@ -46,7 +49,8 @@ def check_arid_calls_lie_in_the_source(source: str) -> None:
 def test_one_input(data: bytes) -> None:
     source = atheris.FuzzedDataProvider(data).ConsumeUnicodeNoSurrogates(len(data))
     check_tokens_lie_in_the_source(source)
-    check_mutants_replace_only_their_operator(source)
+    for engine in ENGINES:
+        check_mutants_replace_only_their_operator(source, engine)
     check_arid_calls_lie_in_the_source(source)
 
 

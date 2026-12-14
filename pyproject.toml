@@ -74,12 +74,12 @@ files = ["mutant_strain", "tests", "fuzz", "tools"]
 exclude = ["^tests/fixtures/"]
 
 [[tool.mypy.overrides]]
-# The tree-sitter engine is an optional extra, which CI does not install for the type checker.
+# The tree-sitter engine is an optional extra. CI installs it; the type checker also runs where it is missing.
 module = ["tree_sitter", "tree_sitter_cpp"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-# What tools/ui_snapshot.py draws with is the optional ui-snapshot extra, which CI does not install either.
+# What tools/ui_snapshot.py draws with is the optional ui-snapshot extra, which CI does not install.
 module = ["pyte", "PIL"]
 ignore_missing_imports = true
 
