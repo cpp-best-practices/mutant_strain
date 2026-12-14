@@ -520,6 +520,13 @@ class SafetyNetViewTest(unittest.IsolatedAsyncioTestCase):
         self.app.refresh_from_state()
         await pilot.pause()  # type: ignore[attr-defined]
 
+    def drawn_badge(self, header: "RunHeader") -> range:
+        """The columns of the header, its padding included, on which the first row shows the safety net badge."""
+        badge = " ! 1 safety net off "
+        first_row = text_of(header.content, width=header.size.width).splitlines()[0]
+        start = first_row.index(badge) + header.content_region.x - header.region.x
+        return range(start, start + len(badge))
+
     async def test_stats_explain_each_relaxed_net_and_why_it_mattered(self) -> None:
         async with self.app.run_test(size=SIZE) as pilot:
             self.relax(
@@ -559,7 +566,7 @@ class SafetyNetViewTest(unittest.IsolatedAsyncioTestCase):
             await self.settle(pilot)
             header = self.app.query_one(RunHeader)
             self.assertIn("! 1 safety net off", text_of(header.content))
-            await pilot.click(RunHeader, offset=(header.safety_columns.start, 0))
+            await pilot.click(RunHeader, offset=(self.drawn_badge(header).start, 0))
             await pilot.pause()
             self.assertEqual(self.app.query_one(TabbedContent).active, "stats")
 
@@ -568,10 +575,32 @@ class SafetyNetViewTest(unittest.IsolatedAsyncioTestCase):
             self.relax(RelaxedSafetyNet(SafetyNet.ASAN, Level.IGNORE, ASAN_OFF))
             await self.settle(pilot)
             header = self.app.query_one(RunHeader)
-            for beside_or_below in ((0, 0), (header.safety_columns.start, 1)):
+            for beside_or_below in ((0, 0), (self.drawn_badge(header).start, 1)):
                 await pilot.click(RunHeader, offset=beside_or_below)
                 await pilot.pause()
                 self.assertEqual(self.app.query_one(TabbedContent).active, "run", beside_or_below)
+
+    async def test_the_badge_takes_clicks_on_the_columns_it_is_drawn_on_and_on_no_other(self) -> None:
+        for size in (SIZE, (80, 24)):
+            app = LiveApp(self.console)
+            async with app.run_test(size=size) as pilot:
+                self.relax(RelaxedSafetyNet(SafetyNet.ASAN, Level.IGNORE, ASAN_OFF))
+                app.refresh_from_state()
+                await pilot.pause()
+                drawn = self.drawn_badge(app.query_one(RunHeader))
+                clicks = (
+                    (drawn.start - 1, "run"),
+                    (drawn.start, "stats"),
+                    (drawn.stop - 1, "stats"),
+                    (drawn.stop, "run"),
+                )
+                for column, opened in clicks:
+                    app.query_one(TabbedContent).active = "run"
+                    await pilot.pause()
+                    await pilot.click(RunHeader, offset=(column, 0))
+                    await pilot.pause()
+                    with self.subTest(size=size, column=column, drawn=drawn):
+                        self.assertEqual(app.query_one(TabbedContent).active, opened)
 
     async def test_survivors_carry_a_caution_while_a_bug_hiding_net_is_off(self) -> None:
         async with self.app.run_test(size=SIZE) as pilot:
