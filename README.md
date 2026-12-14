@@ -37,7 +37,7 @@ Notes for whoever fills this in (human or Claude Code):
 ## Requirements
 
 - Python 3.11+ <!-- TODO(claude): confirm minimum version -->
-- CMake 3.14+ and CTest
+- CMake 3.15+ and CTest
 - git, with a clean working tree
 - GCC 9+ with `gcov` (v1), or Clang with `llvm-cov` (planned)
 - Optional:

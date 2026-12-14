@@ -111,7 +111,7 @@ class ParallelTestsTest(unittest.TestCase):
         self.runner.known_build_failure = lambda planned: None  # type: ignore[method-assign]
         self.runner.mutated = lambda planned: nullcontext()  # type: ignore[method-assign, assignment, return-value]
         self.runner.build_mutant = lambda planned, targets, label: None  # type: ignore[method-assign]
-        self.runner.targets_for = lambda tests: [None]  # type: ignore[method-assign]
+        self.runner.targets_for = lambda tests: []  # type: ignore[method-assign]
         self.runner.scheduling = {}
         source = mock.Mock()
         source.coverage.lines = {}
@@ -394,12 +394,12 @@ class BuildMutantTest(unittest.TestCase):
 
     def build(self, failure: tuple[str, str] | None) -> Outcome | None:
         self.build_failure = self.runner.build_failure = mock.Mock(return_value=failure)  # type: ignore[method-assign]
-        return self.runner.build_mutant(self.planned, [None], "the label")
+        return self.runner.build_mutant(self.planned, ["unit_tests"], "the label")
 
     def test_a_mutant_that_builds_has_no_outcome_yet_and_the_time_of_its_build_is_kept_for_its_file(self) -> None:
         self.assertIsNone(self.build(None))
         [[planned, targets, label, environ]] = [call.args for call in self.build_failure.call_args_list]
-        self.assertEqual((planned, targets, label), (self.planned, [None], "the label"))
+        self.assertEqual((planned, targets, label), (self.planned, ["unit_tests"], "the label"))
         self.assertEqual(environ.keys(), {"GCOV_PREFIX", "GCOV_PREFIX_STRIP"})
         [[file, seconds]] = [call.args for call in self.observe_build.call_args_list]
         self.assertEqual(file, "src/a.cpp")
@@ -516,7 +516,7 @@ class BuildRunsCodeTest(unittest.TestCase):
         self.runner.build_failure = mock.Mock(side_effect=a_build_that_runs_checks)  # type: ignore[method-assign]
         planned = PlannedMutant(mock.sentinel.source, Suppressions(), MUTANT)
         self.assertEqual(
-            self.runner.build_mutant(planned, [None], "the label"),
+            self.runner.build_mutant(planned, ["unit_tests"], "the label"),
             Outcome(MutantState.KILLED, detail="the build failed when it ran checks"),
         )
         self.runner.build_failures.add.assert_not_called()
@@ -575,11 +575,12 @@ class OtherProgramsOfATestTest(unittest.TestCase):
 
         self.assertEqual(self.runner.targets_for(["drives_helper", "drives_again"]), ["driver", "helper"])
 
-    def test_everything_is_rebuilt_when_the_target_of_a_test_is_not_known(self) -> None:
+    def test_no_target_is_named_so_that_everything_is_rebuilt_when_the_target_of_a_test_is_not_known(self) -> None:
         self.ran("unit", "unit_tests.dir/unit.cpp.gcda")
         self.ran("a_script", "helper.dir/helper.cpp.gcda")
 
-        self.assertEqual(self.runner.targets_for(["unit", "a_script"]), [None])
+        self.assertEqual(self.runner.targets_for(["unit", "a_script"]), [])
+        self.assertEqual(self.runner.targets_for(["a_script", "unit"]), [])
 
     def test_the_coverage_data_is_checked_for_the_test_that_wrote_it(self) -> None:
         self.ran("unit", "unit_tests.dir/unit.cpp.gcda")
@@ -854,8 +855,42 @@ class GeneratorCheckTest(unittest.TestCase):
         self.assertIs(self.runner.build_clock.stamp, nanoseconds)
 
 
+class CheckPrerequisitesTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.runner.build_dir = Path("/build")
+
+    def check(self, problems: list[str]) -> None:
+        with (
+            mock.patch("strain.runner.prerequisite_problems", return_value=problems) as self.problems,
+            mock.patch("strain.runner.read_cxx_compiler", return_value=mock.sentinel.compiler) as self.compiler,
+            mock.patch("strain.runner.gcov_version_text", return_value="gcov 13.2.0"),
+            mock.patch("strain.runner.version_text", return_value="cmake version 3.28.3") as self.version_text,
+        ):
+            self.runner.check_prerequisites(mock.sentinel.commands)
+
+    def test_the_build_folder_and_the_tools_on_the_path_are_what_is_checked(self) -> None:
+        self.check([])
+        self.compiler.assert_called_once_with(Path("/build"))
+        self.version_text.assert_called_once_with("cmake")
+        self.problems.assert_called_once_with(
+            mock.sentinel.commands, mock.sentinel.compiler, "gcov 13.2.0", "cmake version 3.28.3"
+        )
+        self.console.step.assert_called_once_with("coverage instrumentation is enabled and gcov matches the compiler")
+
+    def test_the_problems_stop_the_run_all_at_once(self) -> None:
+        with self.assertRaises(StrainError) as refused:
+            self.check(["no coverage", "gcov is missing"])
+        self.assertEqual(
+            str(refused.exception),
+            "no coverage\ngcov is missing\nthese prerequisites cannot be ignored; fix the build folder",
+        )
+        self.console.step.assert_not_called()
+
+
 class RunnerBuildTest(unittest.TestCase):
-    def test_a_build_is_shown_as_the_command_it_runs_and_gets_its_target_its_jobs_and_its_variables(self) -> None:
+    def test_a_build_is_shown_as_the_command_it_runs_and_gets_its_targets_its_jobs_and_its_variables(self) -> None:
         runner = object.__new__(Runner)
         console = runner.console = mock.Mock()
         runner.build_dir = Path.cwd() / "build"
@@ -864,15 +899,19 @@ class RunnerBuildTest(unittest.TestCase):
         environ = {"GCOV_PREFIX": "/aside"}
 
         with mock.patch("strain.runner.build", return_value=True) as build:
-            self.assertTrue(runner.build("sample_tests", environ))
+            self.assertTrue(runner.build(["sample_tests", "other_tests"], environ))
 
-        console.build_started.assert_called_once_with("cmake --build build --target sample_tests --parallel 3")
-        build.assert_called_once_with(runner.build_dir, "sample_tests", runner.keep_build_output, 3, environ)
+        console.build_started.assert_called_once_with(
+            "cmake --build build --target sample_tests other_tests --parallel 3"
+        )
+        build.assert_called_once_with(
+            runner.build_dir, ["sample_tests", "other_tests"], runner.keep_build_output, 3, environ
+        )
         runner.build_clock.build_finished.assert_called_once_with()
 
 
 class BuildFailureTest(unittest.TestCase):
-    """Why a mutant does not build: its source is checked for syntax, and then each target is built."""
+    """Why a mutant does not build: its source is checked for syntax, and then one build makes all its targets."""
 
     def setUp(self) -> None:
         self.runner = object.__new__(Runner)
@@ -883,18 +922,16 @@ class BuildFailureTest(unittest.TestCase):
         self.build = self.runner.build = mock.Mock(return_value=True)  # type: ignore[method-assign]
         self.environ = {"GCOV_PREFIX": "/aside"}
 
-    def failure(self, *targets: str | None) -> tuple[str, str] | None:
+    def failure(self, *targets: str) -> tuple[str, str] | None:
         source = mock.Mock()
         source.path = Path("/project/src/a.cpp")
         planned = PlannedMutant(source, Suppressions(), MUTANT)
         return self.runner.build_failure(planned, targets, "the label", self.environ)
 
-    def test_each_target_is_built_with_the_variables_and_both_steps_are_shown_under_the_label(self) -> None:
+    def test_one_build_makes_all_the_targets_with_the_variables_and_both_steps_are_shown_under_the_label(self) -> None:
         self.assertIsNone(self.failure("unit_tests", "helper"))
         self.database.command_for.assert_called_once_with(Path("/project/src/a.cpp"))
-        self.assertEqual(
-            self.build.call_args_list, [mock.call("unit_tests", self.environ), mock.call("helper", self.environ)]
-        )
+        self.build.assert_called_once_with(("unit_tests", "helper"), self.environ)
         self.assertEqual(
             self.console.status.call_args_list,
             [mock.call("the label  checking syntax…"), mock.call("the label  building…")],
@@ -902,12 +939,12 @@ class BuildFailureTest(unittest.TestCase):
 
     def test_a_target_that_does_not_build_is_a_failed_build_with_the_lines_the_build_printed(self) -> None:
         self.build.return_value = False
-        self.assertEqual(self.failure(None), ("build failed", "first line\nsecond line"))
+        self.assertEqual(self.failure("unit_tests"), ("build failed", "first line\nsecond line"))
 
     def test_a_source_with_a_syntax_error_is_rejected_with_the_error_and_not_built(self) -> None:
         command = self.database.command_for.return_value = mock.Mock()
         command.syntax_errors.return_value = "a.cpp:3:1: error: expected ‘;’"
-        self.assertEqual(self.failure(None), ("rejected by -fsyntax-only", "a.cpp:3:1: error: expected ‘;’"))
+        self.assertEqual(self.failure("unit_tests"), ("rejected by -fsyntax-only", "a.cpp:3:1: error: expected ‘;’"))
         self.build.assert_not_called()
 
 

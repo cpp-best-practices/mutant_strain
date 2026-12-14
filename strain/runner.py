@@ -31,6 +31,7 @@ from .build import (
     read_cmake_cache,
     read_cxx_compiler,
     stamp_for,
+    version_text,
     target_artifacts,
 )
 from .build_cache import BuildFailureCache, cache_path
@@ -345,11 +346,13 @@ class Runner:
             )
         self.console.step(f"--jobs {jobs}: up to {jobs} covering tests of each mutant run at a time")
 
-    def build(self, target: str | None = None, environ: Mapping[str, str] | None = None) -> bool:
-        self.console.build_started(shlex.join(build_command(Path(short_path(self.build_dir)), target, self.build_jobs)))
+    def build(self, targets: Sequence[str] = (), environ: Mapping[str, str] | None = None) -> bool:
+        """Builds `targets` in one call, or everything when there are none, and keeps what the build printed."""
+        shown = build_command(Path(short_path(self.build_dir)), targets, self.build_jobs)
+        self.console.build_started(shlex.join(shown))
         self.build_output = []
         try:
-            return build(self.build_dir, target, self.keep_build_output, self.build_jobs, environ)
+            return build(self.build_dir, targets, self.keep_build_output, self.build_jobs, environ)
         finally:
             self.build_clock.build_finished()
 
@@ -504,7 +507,8 @@ class Runner:
         return [command for command in self.database.commands if self.is_project_source(command.file)]
 
     def check_prerequisites(self, commands: Sequence[CompileCommand]) -> None:
-        problems = prerequisite_problems(commands, read_cxx_compiler(self.build_dir), gcov_version_text())
+        compiler = read_cxx_compiler(self.build_dir)
+        problems = prerequisite_problems(commands, compiler, gcov_version_text(), version_text("cmake"))
         if problems:
             raise StrainError("\n".join([*problems, "these prerequisites cannot be ignored; fix the build folder"]))
         self.console.step("coverage instrumentation is enabled and gcov matches the compiler")
@@ -652,13 +656,16 @@ class Runner:
         with self.journal.mutated(source.path, mutated):
             yield
 
-    def targets_for(self, tests: Sequence[str]) -> list[str | None]:
-        """The targets to rebuild for `tests`: each one's own and those of the other programs it ran, or just None to
-        rebuild everything when one of them has no target."""
-        targets: list[str | None] = []
+    def targets_for(self, tests: Sequence[str]) -> list[str]:
+        """The targets to rebuild for `tests`: each one's own and those of the other programs it ran, or none, which
+        rebuilds everything, when one of them has no target."""
+        targets: list[str] = []
         for test in tests:
-            targets += [self.target_for(test), *self.other_programs.by_test[test]]
-        return [None] if None in targets else list(dict.fromkeys(targets))
+            own = self.target_for(test)
+            if own is None:
+                return []
+            targets += [own, *self.other_programs.by_test[test]]
+        return list(dict.fromkeys(targets))
 
     def coverage_of(self, test: str) -> dict[Path, FileCoverage]:
         """What `test`, which just ran, executed; also remembers the programs it ran, to rebuild with its mutants."""
@@ -668,7 +675,7 @@ class Runner:
         return coverage
 
     def build_failure(
-        self, planned: PlannedMutant, targets: Sequence[str | None], label: str, environ: Mapping[str, str]
+        self, planned: PlannedMutant, targets: Sequence[str], label: str, environ: Mapping[str, str]
     ) -> tuple[str, str] | None:
         """Compiles the mutated source; returns why it does not build and the diagnostics, or None when it does.
 
@@ -680,11 +687,11 @@ class Runner:
         if syntax_errors is not None:
             return "rejected by -fsyntax-only", syntax_errors
         self.console.status(f"{label}  building…")
-        if not all(self.build(target, environ) for target in targets):
+        if not self.build(targets, environ):
             return "build failed", "\n".join(self.build_output)
         return None
 
-    def build_mutant(self, planned: PlannedMutant, targets: Sequence[str | None], label: str) -> Outcome | None:
+    def build_mutant(self, planned: PlannedMutant, targets: Sequence[str], label: str) -> Outcome | None:
         """Compiles the mutated source; returns, and remembers, the outcome of a mutant that does not build."""
         start = time.monotonic()
         # A program that the build runs writes its coverage data here, which shows that it ran. The data files beside
