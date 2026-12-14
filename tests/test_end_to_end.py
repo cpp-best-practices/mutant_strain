@@ -296,8 +296,9 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("sample_tests   score 40.0%   killed 1  sanitizer 1  timeout 0  survived 3", stdout)
         self.assertIn("✓ working tree is clean", stdout)
         self.assertIn("✓ selected 1 test: sample_tests", stdout)
-        self.assertIn("▸ Test 1/1: sample_tests", stdout)
+        self.assertIn("▸ Baseline 1/1: sample_tests", stdout)
         self.assertIn("✓ baseline passed in", stdout)
+        self.assertIn("▸ Mutants", stdout)
         self.assertIn("· src/sample.cpp: 8 mutants on 6 lines", stdout)
         self.assertIn("[2/8] survived", stdout)
         self.assertIn("rejected by -fsyntax-only", stdout)
@@ -454,7 +455,7 @@ class EndToEndTest(unittest.TestCase):
         source.write_text(source.read_text() + UNKNOWN_MACRO_USE)
         configure_project(self.root, self.build_dir)
 
-    def run_sample_tests(self, engine: str) -> tuple[int, str, str]:
+    def run_sample_tests(self, engine: str, *more: str) -> tuple[int, str, str]:
         return run_strain(
             "--build-dir",
             str(self.build_dir),
@@ -464,6 +465,7 @@ class EndToEndTest(unittest.TestCase):
             "^sample_tests$",
             "--engine",
             engine,
+            *more,
         )
 
     @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
@@ -492,9 +494,15 @@ class EndToEndTest(unittest.TestCase):
     def test_per_test_strategy_combines_results(self) -> None:
         configure_project(self.root, self.build_dir)
 
-        exit_code, stdout, _ = run_strain("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir))
+        exit_code, stdout, _ = run_strain(
+            *("--build-dir", str(self.build_dir), "--report-dir", str(self.report_dir), "--strategy", "per-test")
+        )
 
         self.assertEqual(exit_code, 0, stdout)
+        self.assertIn("▸ Test 2/2: other_tests", stdout)
+        self.assertIn(
+            "· --strategy per-test builds a mutant again for each test that covers it, up to 2 times here", stdout
+        )
         self.assertIn("other_tests    score 0.0%   killed 0  sanitizer 0  timeout 0  survived 1", stdout)
         self.assertIn("test other_tests kills nothing", stdout)
         self.assertEqual(self.mutant_states()[0], (3, "aor", "-", "killed"))
@@ -625,13 +633,15 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(add, [("other_tests", "killed"), ("sample_tests", "killed")])
         self.assertEqual((self.root / "src" / "sample.cpp").read_bytes(), self.original_source)
 
-    def test_jobs_needs_the_per_mutant_strategy(self) -> None:
+    def test_jobs_cannot_be_combined_with_the_per_test_strategy(self) -> None:
         configure_project(self.root, self.build_dir)
 
-        exit_code, _, stderr = run_strain("--build-dir", str(self.build_dir), "--jobs", "2")
+        exit_code, _, stderr = run_strain(
+            *("--build-dir", str(self.build_dir), "--strategy", "per-test", "--jobs", "2")
+        )
 
         self.assertEqual(exit_code, 2)
-        self.assertIn("it needs --strategy per-mutant", stderr)
+        self.assertIn("--strategy per-test gives each test a build of its own; leave one of them out", stderr)
 
     def test_a_second_run_at_the_same_commit_does_not_rebuild_mutants_known_to_break_the_build(self) -> None:
         configure_project(self.root, self.build_dir)
@@ -1048,7 +1058,8 @@ class EndToEndTest(unittest.TestCase):
     def test_a_header_that_no_test_executes_a_line_of_is_reported_as_not_mutated(self) -> None:
         self.use_a_header_that_only_a_static_assert_evaluates()
 
-        exit_code, stdout, stderr = self.run_sample_tests("lexer")
+        # The strategy that says, test by test, how many files the coverage data names.
+        exit_code, stdout, stderr = self.run_sample_tests("lexer", "--strategy", "per-test")
 
         self.assertEqual(exit_code, 0, stdout + stderr)
         self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES)

@@ -28,7 +28,7 @@ Notes for whoever fills this in (human or Claude Code):
 
 ## Why strain
 
-- **Results in minutes:** tests are mutated one at a time, so you see the first results without a full-suite baseline.
+- **One build per mutant:** the tests that cover a mutant run fastest first until one detects it. `--strategy per-test` works through one test at a time, so the first results come without a baseline of the whole suite, for a build per test.
 - **Works with your toolchain:** GCC or Clang, Ninja or Makefiles. No compiler plugin required.
 - **Sanitizers count:** a mutant caught by ASan or UBSan counts as killed, and is reported separately.
 - **Action items, not just a score:** pseudo-tested functions, tests that kill nothing, and a concrete hint for each survivor.
@@ -140,16 +140,26 @@ queue.
 
 ## How it works
 
-For each selected test:
-
-1. **Baseline:** run the test unmutated and collect its coverage. If it fails, reports UB or times out, it's excluded.
-2. **Generate mutants** on the lines this test executed, in a fixed, reproducible order.
+1. **Baseline:** run each selected test unmutated and collect its coverage. A test that fails, reports UB or times
+   out is excluded.
+2. **Generate mutants** on the lines the tests executed, in a fixed, reproducible order.
 3. For each mutant:
    1. Mutate the source, with the original saved to a journal first.
    2. Reject it early if `-fsyntax-only` fails, or without touching the source if it is [known to break the build](#build-cache).
    3. Rebuild incrementally with `cmake --build`. If the build itself runs the project's code, such as unit tests in a post-build step, a mutant that fails there is `killed` by the build; strain warns once, because such a step has no timeout and tests every mutant twice.
-   4. Run the test and classify the result.
+   4. Run the tests that execute the mutated line, fastest first, until one detects the mutant, and classify the
+      result.
    5. Restore the file, always, even on Ctrl-C.
+
+That is `--strategy per-mutant`, the default: a mutant is built once, however many tests cover it. `-j N` runs up to N
+of a mutant's tests at once. A test is not given the mutants that a faster test already killed, and a test that was
+not given every mutant has no score of its own: its line reads `n/a (3 skipped: killed by an earlier test)`.
+
+`--strategy per-test` turns the two loops around: it takes one test at a time, runs its baseline, and builds and runs
+every mutant on its lines for that test alone. Each test then has a result for each mutant it covers, so the reports
+show every test that detects a mutant, and the first results come without a baseline of the whole suite. The price is
+a build for each test that covers a mutant. With `per-test`, `--skip-killed` leaves out of a test the mutants that an
+earlier test already killed. The score of the run is the same under either strategy.
 
 Interrupted runs continue with `--resume`.
 
@@ -204,8 +214,9 @@ mutant_strain run --safety-nets=warn
 | `--build-dir` | `.` | CMake build folder |
 | `-R` / `-E` | | Include / exclude tests by regex, as in ctest |
 | `--since <ref>` | | Mutate only lines changed since a git ref |
-| `--strategy` | `per-test` | `per-test`, or `per-mutant`: build each mutant once and run its covering tests, fastest first, until one detects it |
-| `--skip-killed` | off | Skip mutants an earlier test already killed; a test that was not given every mutant has no score of its own, and its line counts the skipped ones |
+| `--strategy` | `per-mutant` | `per-mutant`: build each mutant once and run its covering tests, fastest first, until one detects it. `per-test`: build each mutant again for each test, which shows every test that detects it and costs a build per test |
+| `-j` / `--jobs` | `1` | Run up to N of the tests covering a mutant at once; not with `--strategy per-test` |
+| `--skip-killed` | off | With `--strategy per-test`, skip mutants an earlier test already killed. Under either strategy a test that was not given every mutant has no score of its own, and its line counts the skipped ones |
 | `--compile-time` | off | Also mutate `constexpr` and `consteval` code that no test executes, in every file a test program is compiled from, including a header that only `static_assert`s exercise; a failed `static_assert` kills the mutant. Without it, the run lists those lines as not mutated |
 | `--no-build-cache` | off | Don't reuse or save the [build cache](#build-cache) |
 | `--engine` | `auto` | `cppcheck`, `tree-sitter`, `lexer` |
@@ -336,7 +347,7 @@ mutant was generated.
 - Tests must be deterministic
 - One build per mutant, so large header changes are slow
 - MSVC is not supported
-- No parallel workers yet
+- Mutants are built and tested one at a time; `-j` only runs the tests of one mutant side by side
 
 ## Roadmap
 

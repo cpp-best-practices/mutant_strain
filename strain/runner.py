@@ -120,7 +120,7 @@ class StrainError(Exception):
 
 
 class Strategy(enum.StrEnum):
-    """per-test builds every mutant once per test; per-mutant builds it once and runs its tests until one kills it."""
+    """per-mutant builds a mutant once and runs its tests until one detects it; per-test builds it once per test."""
 
     PER_TEST = "per-test"
     PER_MUTANT = "per-mutant"
@@ -133,7 +133,7 @@ class RunOptions:
     exclude: str | None = None
     since: str | None = None
     skip_killed: bool = False
-    strategy: Strategy = Strategy.PER_TEST
+    strategy: Strategy = Strategy.PER_MUTANT
     order: Order = Order.COST
     build_cache: bool = True
     compile_time: bool = False
@@ -340,7 +340,8 @@ class Runner:
             return
         if self.options.strategy is not Strategy.PER_MUTANT:
             raise StrainError(
-                f"--jobs {jobs} runs the covering tests of a mutant together; it needs --strategy per-mutant"
+                f"--jobs {jobs} runs the covering tests of a mutant together, and --strategy per-test gives each test "
+                "a build of its own; leave one of them out"
             )
         self.console.step(f"--jobs {jobs}: up to {jobs} covering tests of each mutant run at a time")
 
@@ -1049,6 +1050,12 @@ class Runner:
         return "   " + self.console.paint(f"✓ meets --threshold {threshold:g}%", DIM)
 
     def run_tests(self, tests: Sequence[str], events: EventLog) -> None:
+        """The per-test strategy: each test in turn, with a build of each mutant it covers."""
+        if len(tests) > 1:
+            self.console.note(
+                f"--strategy per-test builds a mutant again for each test that covers it, up to {len(tests)} times "
+                "here; per-mutant, the default, builds it once"
+            )
         width = max(len(test) for test in tests)
         for number, test in enumerate(tests, start=1):
             self.console.heading(f"Test {number}/{len(tests)}: {test}")
