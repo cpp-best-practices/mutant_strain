@@ -264,12 +264,13 @@ are:
 
 | Engine | Needs | Of the mutants that compile, it finds | Of its mutants, do not compile |
 | --- | --- | --- | --- |
-| `tree-sitter` | the `tree-sitter` extra | 99.6% | 3.8% |
+| `tree-sitter` | the `tree-sitter` extra | 99.9% | 3.7% |
 | `lexer` | nothing | 100% | 3.7% |
 | `cppcheck` | `cppcheck` on `PATH` | 81.6% | 5.7% |
 
 The figures are from [a comparison on five projects](https://github.com/cpp-best-practices/mutant_strain/issues/99);
-the lexer's second one is from the same mutants since it tells a declaration from an expression (it was 12.9%).
+the lexer's second one is from the same mutants since it tells a declaration from an expression (it was 12.9%), and
+those of `tree-sitter` since it asks the lexer where its tree shows a guess (they were 99.6% and 3.8%).
 `--engine auto` takes `tree-sitter` when it is installed and the `lexer` otherwise. `cppcheck` is for those who ask for
 it: it stops the run at a file it cannot parse, which was a third of the files of ten projects. None of the engines
 resolves types, so some mutants are not valid code: those are `compile_error`, and outside the score.
@@ -277,6 +278,11 @@ resolves types, so some mutants are not valid code: those are `compile_error`, a
 The lexer has no parse tree, so it reads `Node* next` as a declaration by where it stands: at namespace or class
 scope, in the parameters of a function, at the start of a statement or of a condition. Where that does not settle it,
 as in the arguments of a macro that a function calls, the `*` stays an operator and the compiler rejects its mutant.
+
+`tree-sitter` parses the source, but C++ cannot be parsed without knowing which names are types, so its parser
+guesses as well. Where the tree shows a guess, the lexer is asked: for a token that the parser could not place, for
+`a < b && c > -d`, which reads as a template `a` with the argument `b && c`, and for a constructor after a macro,
+which reads as a bit-field.
 
 `constexpr` and `consteval` functions that only the compiler evaluates run no line, so no test "executes" them.
 mutant_strain finds them in the files the test programs are compiled from, lists their lines as not mutated, and mutates

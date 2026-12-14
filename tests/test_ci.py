@@ -214,6 +214,11 @@ class ProjectValidatorFindingsTest(unittest.TestCase):
         self.assertRegex(workflow_text(), r"python fuzz/fuzz_mutators\.py fuzz/corpus -max_total_time=\d+")
         self.assertTrue(seeds())
 
+    def test_the_fuzz_target_checks_the_tree_sitter_engine_which_the_fuzzing_job_installs(self) -> None:
+        target = (ROOT / "fuzz" / "fuzz_mutators.py").read_text(encoding="utf-8")
+        self.assertIn("Engine.TREE_SITTER", target)
+        self.assertLessEqual({"tree-sitter", "tree-sitter-cpp"}, pinned_packages(LOCK_FILE.findall(job("fuzzing"))))
+
     def test_every_seed_starts_with_a_byte_that_says_how_the_fuzz_target_reads_the_rest(self) -> None:
         # atheris takes the first byte of an input for the encoding of the rest; a seed pasted as it is in a source
         # file is read as UTF-16 or UTF-32 whenever that byte happens to be even, which leaves no C++ of it.

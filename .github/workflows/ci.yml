@@ -78,7 +78,7 @@ jobs:
           python -m pip install --no-deps --no-build-isolation -e .
 
       # The seeds in fuzz/corpus are C++ that every run checks before it looks for more; what it finds is not kept.
-      - name: Fuzz the lexer engine and the mutants it finds
+      - name: Fuzz the lexer and tree-sitter engines and the mutants they find
         run: python fuzz/fuzz_mutators.py fuzz/corpus -max_total_time=120
 
   mutation-testing:
