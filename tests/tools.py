@@ -1,6 +1,8 @@
-"""Loads a script of tools/ as a module, for the tests of what it does."""
+"""For the tests of the scripts in tools/: loads one as a module, and makes the small repositories they work on."""
 
 import importlib.util
+import subprocess
+from collections.abc import Mapping
 from pathlib import Path
 from types import ModuleType
 
@@ -13,3 +15,25 @@ def load_tool(name: str) -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def git(repository: Path, *arguments: str) -> str:
+    identity = ("-c", "user.name=tester", "-c", "user.email=tester@example.com")
+    command = ["git", "-C", str(repository), *identity, *arguments]
+    return subprocess.run(command, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def commit(repository: Path, files: Mapping[str, str | bytes | None]) -> str:
+    """Commits `files` (None deletes one) and returns the commit."""
+    for name, content in files.items():
+        path = repository / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if content is None:
+            path.unlink(missing_ok=True)
+        elif isinstance(content, bytes):
+            path.write_bytes(content)
+        else:
+            path.write_text(content, encoding="utf-8")
+    git(repository, "add", "--all")
+    git(repository, "commit", "--quiet", "--message", "change")
+    return git(repository, "rev-parse", "HEAD")
