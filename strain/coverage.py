@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -58,19 +59,23 @@ def _line_coverage(line: Mapping[str, Any]) -> LineCoverage:
     )
 
 
+def _function_range(function: Mapping[str, Any]) -> FunctionRange:
+    return FunctionRange(
+        name=function.get("demangled_name", function["name"]),
+        start_line=int(function["start_line"]),
+        end_line=int(function["end_line"]),
+    )
+
+
 def _merge_file(coverage: FileCoverage, data: Mapping[str, Any]) -> None:
     for line in data.get("lines", []):
         number = int(line["line_number"])
         new = _line_coverage(line)
         coverage.lines[number] = coverage.lines[number].merged(new) if number in coverage.lines else new
-    for function in data.get("functions", []):
-        entry = FunctionRange(
-            name=function.get("demangled_name", function["name"]),
-            start_line=int(function["start_line"]),
-            end_line=int(function["end_line"]),
-        )
-        if entry not in coverage.functions:
-            coverage.functions.append(entry)
+    reported = [_function_range(function) for function in data.get("functions", [])]
+    # Each function once, where it was first named. A header that many objects include is reported by each of them,
+    # with thousands of functions when it holds templates, so nothing here may look through the list for each one.
+    coverage.functions = list(dict.fromkeys(coverage.functions + reported))
 
 
 def merge_gcov_json(coverage: dict[Path, FileCoverage], report: Mapping[str, Any]) -> None:
@@ -158,10 +163,16 @@ class GcovCoverage:
         )
 
     def collect(self) -> dict[Path, FileCoverage]:
+        """What the code that ran since the last reset executed.
+
+        gcov reads the data files at the same time, one process for each, because a test program that is built from
+        many objects leaves as many files, and reading them takes much longer than a quick test does.
+        """
         coverage: dict[Path, FileCoverage] = {}
-        for data_file in self.data_files():
-            for report in self.reports(data_file):
-                merge_gcov_json(coverage, report)
+        with ThreadPoolExecutor() as readers:
+            for reports in readers.map(self.reports, self.data_files()):
+                for report in reports:
+                    merge_gcov_json(coverage, report)
         return coverage
 
 
