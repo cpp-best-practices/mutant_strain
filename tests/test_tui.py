@@ -18,7 +18,16 @@ if HAS_TEXTUAL:
     from textual.widgets import DataTable, Static, TabbedContent
 
     from mutant_strain.safety_nets import Level, RelaxedSafetyNet, SafetyNet
-    from mutant_strain.tui import WORKER_POLL_SECONDS, CodeView, LiveApp, MutationMap, RunHeader, TuiConsole, diff_view
+    from mutant_strain.tui import (
+        WORKER_POLL_SECONDS,
+        CodeView,
+        LiveApp,
+        MutationMap,
+        RunHeader,
+        TuiConsole,
+        diff_view,
+        header_row,
+    )
 
 SOURCE = "int clamp(int a, int b)\n{\n    if (a < b)\n        return a;\n    return b;\n}\n"
 MUTANT = Mutant("src/clamp.cpp", 3, 11, SOURCE.index("<"), "ror", "<", "<=")
@@ -70,6 +79,22 @@ class DiffViewTest(unittest.TestCase):
         self.assertEqual(
             text_of(diff_view("+x\ny\n", first, context=2)).splitlines(), ["- 1 │ +x", "+ 1 │ -x", "  2 │ y"]
         )
+
+
+@unittest.skipUnless(HAS_TEXTUAL, "the TUI needs Textual")
+class HeaderRowTest(unittest.TestCase):
+    def row(self, left: str, right: str, width: int) -> str:
+        return text_of(header_row(Text(left), Text(right)), width)
+
+    def test_the_right_side_ends_at_the_edge_without_the_blank_it_ends_with(self) -> None:
+        self.assertEqual(self.row("left", "right ", 12), "left   right\n")
+
+    def test_the_left_side_is_cut_with_an_ellipsis_to_the_room_the_right_side_leaves(self) -> None:
+        self.assertEqual(self.row("a long title", "right ", 12), "a lon… right\n")
+
+    def test_a_right_side_wider_than_the_row_is_cut_and_not_wrapped(self) -> None:
+        # The header is two lines high: a row that wraps would push the other one out of sight.
+        self.assertEqual(self.row("left", "two words", 6), "…two …\n")
 
 
 @unittest.skipUnless(HAS_TEXTUAL, "the TUI needs Textual")
@@ -283,6 +308,24 @@ class LiveAppTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("running sample_tests", header)
             # The last test to be baselined is not the one these mutants belong to.
             self.assertNotIn("other_tests", header)
+
+    async def test_each_row_of_the_header_cuts_its_left_side_only_for_its_own_right_side(self) -> None:
+        # At 80 columns the timing is twice as wide as the state of the run above it. The two rows must not share
+        # their columns, or the title is cut for a width that only the row below needs.
+        async with self.app.run_test(size=(80, 24)) as pilot:
+            self.console.stage_started("all tests")
+            self.console.plan([MUTANT, SECOND_MUTANT])
+            self.console.mutant_started(0, SOURCE, MUTANT)
+            self.console.mutant_finished(0, MutantState.KILLED)
+            self.console.mutant_started(1, SOURCE, SECOND_MUTANT)
+            self.console.eta_estimated(30.0)
+            self.console.status("[2/2] src/clamp.cpp:5:7 [aor] `+` → `-`  running sample_tests…")
+            await self.settle(pilot)
+            header = self.app.query_one(RunHeader)
+            position, timing = text_of(header.content, width=header.size.width).splitlines()
+            self.assertRegex(timing, r"eta 0:\d\d  ·  0\.0s/mutant$")
+            self.assertIn("all tests  ·  mutant 2/2", position)
+            self.assertRegex(position, r"running sample_tests$")
 
     async def test_finishing_the_run_opens_with_every_mutant_once(self) -> None:
         async with self.app.run_test(size=SIZE) as pilot:

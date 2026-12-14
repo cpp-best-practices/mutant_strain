@@ -374,6 +374,22 @@ def run_scores(state: LiveState) -> Text:
     return scores
 
 
+def header_row(left: Text, right: Text) -> Table:
+    """One row of the header: `right` in full at the right edge, and `left` cut to the room that leaves.
+
+    A row of its own, because rows of one grid share their columns: the timing, which is the wider of the two right
+    sides, would then cut the title above it and leave blank columns beside the state of the run.
+    """
+    row = Table.grid(expand=True)
+    row.add_column(
+        ratio=1,  # pragma: no mutate: the only column with a ratio gets all the room that is left, whatever the ratio
+        no_wrap=True,
+    )
+    row.add_column(justify="right", no_wrap=True)
+    row.add_row(left, right)
+    return row
+
+
 class RunHeader(Static):
     """The run's position, its state, the score and its history, and how long the run has taken and will take.
 
@@ -390,12 +406,10 @@ class RunHeader(Static):
         # The badges sit at the right edge, inside one column of padding.
         end = self.size.width - 1 - len(badge) - (1 if safety else 0)
         self.safety_columns = range(end - len(safety), end)
-        grid = Table.grid(expand=True)
-        grid.add_column(ratio=1, no_wrap=True, overflow="ellipsis")
-        grid.add_column(justify="right", no_wrap=True)
-        grid.add_row(run_position(state), Text.assemble(safety, " " if safety else "", badge))
-        grid.add_row(run_scores(state), run_timing(state))
-        return grid
+        return Group(
+            header_row(run_position(state), Text.assemble(safety, " " if safety else "", badge)),
+            header_row(run_scores(state), run_timing(state)),
+        )
 
     def on_click(self, event: events.Click) -> None:
         if event.y == 0 and event.x in self.safety_columns:
