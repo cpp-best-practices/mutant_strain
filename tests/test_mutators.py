@@ -1,5 +1,6 @@
 import unittest
 
+from mutant_strain.config import DEFAULT_ASSERTIONS
 from mutant_strain.mutators import Mutant, Suppressions, apply_mutant, generate_mutants, suppressions
 
 
@@ -170,6 +171,72 @@ class SuppressionsTest(unittest.TestCase):
 
     def test_names_that_no_pattern_matches_suppress_nothing(self) -> None:
         self.assertEqual(suppressed("LOG_INFO(a + b); spdlog::info(c - d);\n", arid=("keep",)), [])
+
+
+def asserted(source: str, assertions: tuple[str, ...], arid: tuple[str, ...] = ()) -> list[tuple[int, str, str]]:
+    """Each operator of `source` that lies in the call of an assertion macro, as (line, operator, macro)."""
+    where = suppressions(source, arid, assertions)
+    names = {(mutant.line, mutant.original): where.assertion(mutant) for mutant in generate_mutants("f.cpp", source)}
+    return [(line, operator, name) for (line, operator), name in names.items() if name is not None]
+
+
+class AssertionsTest(unittest.TestCase):
+    """A mutant in the call of an assertion macro is not suppressed: it is told apart, by the name of the macro."""
+
+    def test_what_is_between_the_parentheses_of_an_assertion_lies_in_it_and_nothing_else_on_its_lines(self) -> None:
+        self.assertEqual(
+            asserted(CALLS, ("*ASSERT*",)), [(2, ">", "MY_ASSERT"), (2, "&&", "MY_ASSERT"), (3, "<", "MY_ASSERT")]
+        )
+
+    def test_a_mutant_in_an_assertion_is_not_suppressed(self) -> None:
+        self.assertEqual(suppressed(CALLS, arid=()), [])
+        where = suppressions(CALLS, (), ("*ASSERT*",))
+        self.assertEqual({where.reason(mutant) for mutant in generate_mutants("f.cpp", CALLS)}, {None})
+
+    def test_an_assertion_spans_from_its_first_offset_up_to_the_one_after_its_last(self) -> None:
+        where = Suppressions(assertions=((40, 50, "assert"),))
+        names = {
+            offset: where.assertion(Mutant("src/a.cpp", 3, 7, offset, "ror", "<", "<=")) for offset in range(39, 51)
+        }
+        self.assertEqual(names, {39: None, **dict.fromkeys(range(40, 50), "assert"), 50: None})
+
+    def test_each_assertion_is_known_by_the_name_that_is_called(self) -> None:
+        source = "assert(a > 0); JSON_ASSERT(b < 1); keep(c == d); DCHECK(e != g) << h + i;\n"
+        self.assertEqual(
+            asserted(source, ("assert", "*_ASSERT", "DCHECK")),
+            [(1, ">", "assert"), (1, "<", "JSON_ASSERT"), (1, "!=", "DCHECK"), (1, "+", "DCHECK")],
+        )
+
+    def test_what_is_streamed_into_an_assertion_that_the_source_ends_in_lies_in_it(self) -> None:
+        self.assertEqual(asserted("DCHECK(a != b) << c + d", ("DCHECK",)), [(1, "!=", "DCHECK"), (1, "+", "DCHECK")])
+
+    def test_a_pattern_matches_the_whole_name_in_its_own_case(self) -> None:
+        self.assertEqual(
+            asserted("assertion(a > 0); Assert(b < 1); MY_ASSERT(c == d);\n", ("assert", "*ASSERT")),
+            [(1, "==", "MY_ASSERT")],
+        )
+
+    def test_the_default_patterns_match_the_assertion_macros_of_the_projects_that_were_measured(self) -> None:
+        names = ("assert", "Assert", "TIXMLASSERT", "DOUBLE_CONVERSION_ASSERT", "JSON_ASSERT_MESSAGE", "FMT_ASSERT")
+        for name in (*names, "CHECK", "DCHECK", "RTC_CHECK", "ABSL_DCHECK", "Expects", "Ensures", "GSL_EXPECTS"):
+            with self.subTest(name=name):
+                self.assertEqual(asserted(f"{name}(a < b);\n", DEFAULT_ASSERTIONS), [(1, "<", name)])
+
+    def test_the_default_patterns_leave_the_names_that_only_look_like_an_assertion(self) -> None:
+        # `static_assert` is the compiler's: no test runs it. The others compute something.
+        for name in ("static_assert", "assertion", "checked", "deflateStateCheck", "CHECKSUM", "expects", "ensure"):
+            with self.subTest(name=name):
+                self.assertEqual(asserted(f"{name}(a < b);\n", DEFAULT_ASSERTIONS), [])
+
+    def test_without_a_pattern_nothing_is_an_assertion(self) -> None:
+        self.assertEqual(asserted(CALLS, ()), [])
+        self.assertEqual(suppressions(CALLS, ARID).assertions, ())
+
+    def test_a_call_that_is_arid_as_well_is_suppressed(self) -> None:
+        self.assertEqual([line for line, _, _ in suppressed(CALLS, arid=("MY_ASSERT",))], [2, 2, 3])
+
+    def test_an_assertion_macro_that_is_not_called_is_no_assertion(self) -> None:
+        self.assertEqual(asserted("#define MY_ASSERT assert\nint MY_ASSERT = a + b;\n", ("*ASSERT*",)), [])
 
 
 if __name__ == "__main__":

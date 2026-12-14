@@ -195,6 +195,25 @@ These are the patterns of a run on zlib's `uncompr.c`:
   · hotspot: uncompress2_z() in uncompr.c has 21 survivors: 14 not_reached
 ```
 
+A mutant in the call of an **assertion macro** changes what is asserted: `assert(index < size)` becomes
+`assert(index <= size)`. A test that passes detects that only when the changed assertion fails, and few tests break a
+precondition on purpose, so many of these mutants survive: 27 of the 86 survivors of a run on tinyxml2, and 89 of
+the 295 of one on double-conversion. They are tested like every other mutant and reported apart. The survivors in the
+calls of one macro are one pattern and one action item, the line of each survivor names the macro, and the summary
+gives the score without the mutants in assertions under the score that counts them:
+
+```text
+▸ Patterns
+  · 27 survivors in calls of `TIXMLASSERT`: a changed assertion that still holds; test that the assertion fails, or name `TIXMLASSERT` under `arid` in mutant_strain.toml to leave its calls unmutated
+
+▸ Summary
+  mutation score 77.3%
+  79.5% without the 91 mutants in assertion macros, 27 of which survived
+```
+
+`--threshold` checks the first of the two scores. [`assertions`](#configuration) says which names are assertion
+macros.
+
 ## Live TUI
 
 `mutant_strain run --ui live` shows the run in a full-screen TUI built on [Textual](https://textual.textualize.io/). Without
@@ -317,7 +336,8 @@ for one that a `static_assert` kills or a warning rejects:
 
 Survivors are labeled `not_reached` (needs a new test input) or `not_detected` (needs a stronger assertion) when branch coverage is available.
 
-Mutation score = detected ÷ (detected + survived), where detected is every state above `survived` in the table.
+Mutation score = detected ÷ (detected + survived), where detected is every state above `survived` in the table. When
+mutants lie in the calls of assertion macros, the summary gives a second score, which leaves those mutants out.
 
 ## Safety nets
 
@@ -385,6 +405,7 @@ exclude = ["tests/**", "third_party/**"]
 not_test_code = ["src/app/**"]
 not_vendored = ["src/contrib/graph*"]
 arid = ["LOG_*", "spdlog::*"]
+assertions = ["assert", "*ASSERT*", "MY_VERIFY"]
 
 [safety_nets]
 stdlib_assertions = "ignore"
@@ -401,6 +422,11 @@ The sources of a program that a test runs are test code: they are not mutated, a
 Code that a project bundles is mutated like its own, and a survivor there says nothing about the project's tests. When mutants are in a folder whose name says third-party code, such as `third_party`, `vendor`, `contrib` or `googletest-1.16.0`, mutant_strain warns before it builds the first of them, with the share of the mutants and the `exclude` line that skips the folder. `not_vendored` names the files in such a folder that are the project's own, and ends the warning for them.
 
 `arid` names functions and macros whose calls are not worth mutating, such as logging. A pattern suppresses the operators between the parentheses of a matching call, and what is streamed into it with `<<` up to the end of the statement; the rest of the line is still mutated.
+
+`assertions` names the assertion macros, whose mutants are [reported apart](#quick-start). Without the key these
+patterns are used: `assert`, `Assert`, `*ASSERT*`, `CHECK`, `DCHECK`, `*_CHECK`, `*_DCHECK`, `Expects`, `Ensures`,
+`*_EXPECTS` and `*_ENSURES`. The key replaces them, so list the ones to keep with your own, and `assertions = []`
+reports no mutant apart. A name that `arid` matches as well is not mutated at all.
 
 `[safety_nets]` sets the level of single [safety nets](#safety-nets); `--safety-nets` on the command line overrides the whole table.
 

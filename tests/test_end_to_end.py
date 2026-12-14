@@ -140,6 +140,15 @@ int main()
 """
 # The sum is only there to be passed to a call that mutant_strain.toml names as arid; the difference is the result.
 ARID_CALL_BESIDE_OTHER_CODE = "\nint difference(int a, int b) { static_cast<void>(offset(a + b)); return a - b; }\n"
+# An assertion that the tests never make fail: moving its limit by one changes nothing that a passing test sees.
+ASSERTION = """
+#include <cassert>
+int checked(int value, int limit)
+{
+  assert(value < limit);
+  return value;
+}
+"""
 # What a test program keeps beside its sources: code that checks, which no target lists as a source.
 CHECKS_HEADER = """#ifndef CHECKS_HPP
 #define CHECKS_HPP
@@ -754,6 +763,51 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(self.mutant_states()[-2:], [(22, "aor", "-", "ignored"), (22, "aor", "+", "killed")])
         self.assertRegex(stdout, r"ignored +src/sample\.cpp:22:\d+ .* inside a call that an arid pattern matches")
         self.assertRegex(stdout, r"ignored +src/sample\.cpp:15:\d+ .* line suppressed by a mutate-off comment")
+
+    def use_an_assertion(self, settings: str = "") -> None:
+        source = self.root / "src" / "sample.cpp"
+        source.write_text(source.read_text() + ASSERTION)
+        header = self.root / "include" / "sample.hpp"
+        header.write_text(header.read_text().replace("#endif", "int checked(int value, int limit);\n#endif"))
+        tests = self.root / "tests" / "sample_tests.cpp"
+        tests.write_text(tests.read_text().replace("  return 0;", "  return checked(1, 5) == 1 ? 0 : 1;"))
+        (self.root / "mutant_strain.toml").write_text(f'exclude = ["tests/**"]\n{settings}')
+        configure_project(self.root, self.build_dir)
+
+    def test_the_mutants_in_an_assertion_are_tested_and_reported_apart(self) -> None:
+        self.use_an_assertion()
+
+        exit_code, stdout, _ = self.run_sample_tests("lexer")
+
+        self.assertEqual(exit_code, 0, stdout)
+        self.assertEqual(self.mutant_states()[-2:], [(25, "ror", "<=", "survived"), (25, "ror", ">=", "killed")])
+        # No test makes the assertion fail, so the branch that fails is one the tests do not reach.
+        self.assertIn("warning: survived [ror] `<` → `<=` (not_reached, in assert)", stdout)
+        self.assertIn(
+            "1 survivor in calls of `assert`: a changed assertion that still holds; test that the assertion fails, "
+            "or name `assert` under `arid` in mutant_strain.toml to leave its calls unmutated",
+            stdout,
+        )
+        self.assertIn("mutation score 42.9%", stdout)
+        self.assertIn("40.0% without the 2 mutants in assertion macros, 1 of which survived", stdout)
+        report = json.loads((self.report_dir / "report.json").read_text())
+        descriptions = [mutant.get("description") for mutant in report["files"]["src/sample.cpp"]["mutants"]]
+        self.assertEqual(descriptions[-3:], [None, "in a call of assert", "in a call of assert"])
+        events = [json.loads(line) for line in (self.report_dir / "events.jsonl").read_text().splitlines()]
+        in_assertions = [event["line"] for event in events if event.get("assertion") == "assert"]
+        self.assertEqual(in_assertions, [25, 25])
+
+    def test_without_assertion_patterns_a_mutant_in_an_assertion_is_reported_as_any_other(self) -> None:
+        self.use_an_assertion("assertions = []\n")
+
+        exit_code, stdout, stderr = self.run_sample_tests("lexer")
+
+        self.assertEqual(exit_code, 0, stdout + stderr)
+        self.assertEqual(self.mutant_states()[-2:], [(25, "ror", "<=", "survived"), (25, "ror", ">=", "killed")])
+        self.assertIn("warning: survived [ror] `<` → `<=` (not_reached)", stdout)
+        self.assertIn("src/sample.cpp:25 `<` → `<=` survived (not_reached)", stdout)
+        for words in ("in assert", "in calls of", "assertion macros"):
+            self.assertNotIn(words, stdout)
 
     def test_a_mutant_that_a_test_run_by_the_build_itself_detects_is_killed(self) -> None:
         cmake_lists = self.root / "CMakeLists.txt"

@@ -77,6 +77,8 @@ class MutantResult:
     state: MutantState
     survivor: SurvivorKind | None = None
     function: str | None = None
+    # The assertion macro whose call the mutant lies in.
+    assertion: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +89,7 @@ class CombinedResult:
     function: str | None
     killed_by: tuple[str, ...]
     covered_by: tuple[str, ...]
+    assertion: str | None = None
 
 
 def _combine_one(results: Sequence[MutantResult]) -> CombinedResult:
@@ -104,6 +107,7 @@ def _combine_one(results: Sequence[MutantResult]) -> CombinedResult:
         function=next((result.function for result in results if result.function is not None), None),
         killed_by=tuple(result.test for result in results if result.state in DETECTED_STATES),
         covered_by=tuple(dict.fromkeys(result.test for result in results)),
+        assertion=results[0].assertion,
     )
 
 

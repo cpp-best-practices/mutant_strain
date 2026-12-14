@@ -2,6 +2,7 @@ import io
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 from mutant_strain.mutators import Mutant
@@ -11,14 +12,16 @@ from mutant_strain.report import (
     EventLog,
     FileScore,
     action_items,
+    assertion_note,
     compiler_warning,
     file_scores,
+    hint,
     markdown_summary,
     mutation_testing_elements,
     source_excerpt,
     summary_line,
 )
-from mutant_strain.results import MutantResult, MutantState, SurvivorKind, combine
+from mutant_strain.results import CombinedResult, MutantResult, MutantState, SurvivorKind, combine
 
 LESS = Mutant(file="src/math.cpp", line=4, column=9, offset=30, operator="ror", original="<", replacement="<=")
 PLUS = Mutant(file="src/math.cpp", line=9, column=12, offset=90, operator="aor", original="+", replacement="-")
@@ -31,8 +34,9 @@ def result(
     state: MutantState,
     survivor: SurvivorKind | None = None,
     function: str | None = "abs(int)",
+    assertion: str | None = None,
 ) -> MutantResult:
-    return MutantResult(mutant=mutant, test=test, state=state, survivor=survivor, function=function)
+    return MutantResult(mutant, test, state, survivor, function, assertion)
 
 
 class CombineTest(unittest.TestCase):
@@ -52,6 +56,105 @@ class CombineTest(unittest.TestCase):
         self.assertEqual(combined[0].killed_by, ("b",))
         self.assertEqual(combined[0].covered_by, ("a", "b"))
         self.assertIs(combined[1].survivor, SurvivorKind.NOT_DETECTED)
+
+    def test_a_test_that_times_out_detects_what_another_test_lets_survive(self) -> None:
+        # The strength of a state is its place among the states, not the order of the names.
+        [entry] = combine(
+            [
+                result(LESS, "a", MutantState.SURVIVED, SurvivorKind.NOT_DETECTED),
+                result(LESS, "b", MutantState.TIMEOUT),
+            ]
+        )
+        self.assertEqual((entry.state, entry.survivor, entry.killed_by), (MutantState.TIMEOUT, None, ("b",)))
+
+    def test_a_mutant_keeps_the_assertion_it_lies_in(self) -> None:
+        combined = combine(
+            [
+                result(LESS, "a", MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, assertion="MY_ASSERT"),
+                result(LESS, "b", MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, assertion="MY_ASSERT"),
+                result(PLUS, "a", MutantState.KILLED),
+            ]
+        )
+        self.assertEqual([entry.assertion for entry in combined], ["MY_ASSERT", None])
+
+
+class AssertionSurvivorTest(unittest.TestCase):
+    """What the reports say of a mutant in the call of an assertion macro, and the score without such mutants."""
+
+    def setUp(self) -> None:
+        self.combined = combine(
+            [
+                result(LESS, "t", MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, assertion="MY_ASSERT"),
+                result(PLUS, "t", MutantState.KILLED, assertion="MY_ASSERT"),
+                result(AND, "t", MutantState.SURVIVED, SurvivorKind.NOT_REACHED),
+                result(OTHER, "t", MutantState.KILLED),
+                result(replace(OTHER, replacement=">"), "t", MutantState.KILLED),
+            ]
+        )
+        self.in_assertion = self.combined[0]
+
+    def test_the_warning_names_the_assertion_after_the_kind_of_survivor(self) -> None:
+        warning = compiler_warning(self.in_assertion, Path("/project"))
+        self.assertEqual(
+            warning, "/project/src/math.cpp:4:9: warning: survived [ror] `<` → `<=` (not_detected, in MY_ASSERT)"
+        )
+
+    def test_the_warning_of_a_survivor_of_no_known_kind_names_the_assertion_alone(self) -> None:
+        [entry] = combine([result(LESS, "t", MutantState.SURVIVED, assertion="MY_ASSERT")])
+        self.assertTrue(compiler_warning(entry, Path("/project")).endswith("`<` → `<=` (in MY_ASSERT)"))
+
+    def test_the_hint_is_to_test_that_the_assertion_fails_or_to_leave_it_unmutated(self) -> None:
+        self.assertEqual(
+            hint(self.in_assertion),
+            "test that `MY_ASSERT` fails, or name it under `arid` in mutant_strain.toml",
+        )
+
+    def test_the_score_is_given_without_the_mutants_in_assertions_as_well(self) -> None:
+        # Two of the three mutants outside an assertion are detected.
+        self.assertEqual(
+            assertion_note(self.combined),
+            "66.7% without the 2 mutants in assertion macros, 1 of which survived",
+        )
+
+    def test_one_mutant_in_an_assertion_is_counted_in_the_singular(self) -> None:
+        note = assertion_note(self.combined[:1] + self.combined[2:])
+        self.assertEqual(note, "66.7% without the 1 mutant in assertion macros, 1 of which survived")
+
+    def test_without_a_scored_mutant_in_an_assertion_there_is_one_score(self) -> None:
+        self.assertIsNone(assertion_note(self.combined[2:]))
+        not_built = combine([result(LESS, "t", MutantState.COMPILE_ERROR, assertion="MY_ASSERT")])
+        self.assertIsNone(assertion_note(not_built))
+
+    def test_the_markdown_summary_gives_the_second_score_under_the_first(self) -> None:
+        lines = markdown_summary(self.combined, threshold=None).splitlines()
+        self.assertEqual(
+            lines[2:5],
+            [
+                "**Mutation score: 60.0%**",
+                "",
+                "66.7% without the 2 mutants in assertion macros, 1 of which survived",
+            ],
+        )
+        self.assertIn(
+            "- `src/math.cpp:4:9` `<` → `<=` (not_detected, in MY_ASSERT): test that `MY_ASSERT` fails, or name it "
+            "under `arid` in mutant_strain.toml",
+            lines,
+        )
+
+    def test_the_html_report_gives_the_second_score_after_the_counts(self) -> None:
+        page = html_report(self.combined, {"src/math.cpp": "", "src/other.cpp": ""}).splitlines()
+        counts = page.index("<p>5 mutants: killed 3, survived 2</p>")
+        self.assertEqual(
+            page[counts + 1], "<p>66.7% without the 2 mutants in assertion macros, 1 of which survived</p>"
+        )
+
+    def test_the_html_report_of_a_run_without_assertions_has_no_second_score(self) -> None:
+        page = html_report(self.combined[2:], {"src/math.cpp": "", "src/other.cpp": ""})
+        self.assertNotIn("without the", page)
+
+    def test_the_markdown_summary_of_a_run_without_assertions_has_no_second_score(self) -> None:
+        lines = markdown_summary(self.combined[2:], threshold=None).splitlines()
+        self.assertEqual(lines[2:5], ["**Mutation score: 66.7%**", "", "3 mutants: killed 2, survived 1"])
 
 
 class ConsoleOutputTest(unittest.TestCase):
@@ -104,6 +207,34 @@ class ConsoleOutputTest(unittest.TestCase):
                 "src/math.cpp:13 `&&` → `||` survived: add a test where `&&` and `||` give different results",
             ],
         )
+
+    def test_the_survivors_in_the_calls_of_an_assertion_macro_are_one_action_item(self) -> None:
+        not_detected = (MutantState.SURVIVED, SurvivorKind.NOT_DETECTED)
+        combined = combine(
+            [
+                result(LESS, "t", *not_detected, function="at(int)", assertion="MY_ASSERT"),
+                result(AND, "t", *not_detected, function="at(int)", assertion="MY_ASSERT"),
+                result(PLUS, "t", *not_detected, function="at(int)"),
+                result(OTHER, "t", MutantState.KILLED, function="other()"),
+            ]
+        )
+        self.assertEqual(
+            action_items(combined, limit=None),
+            [
+                "2 survivors in calls of `MY_ASSERT`: a changed assertion that still holds; test that the assertion "
+                "fails, or name `MY_ASSERT` under `arid` in mutant_strain.toml to leave its calls unmutated",
+                "src/math.cpp:9 `+` → `-` survived (not_detected), the only mutant tested in at(): "
+                "assert the computed value",
+            ],
+        )
+
+    def test_the_mutants_in_an_assertion_say_nothing_of_whether_a_function_is_tested(self) -> None:
+        survived = [
+            result(mutant, "t", MutantState.SURVIVED, function="at(int)", assertion="assert") for mutant in (LESS, AND)
+        ]
+        combined = combine([*survived, result(OTHER, "t", MutantState.KILLED, function="other()")])
+        [item] = action_items(combined, limit=None)
+        self.assertTrue(item.startswith("2 survivors in calls of `assert`: "), item)
 
     def survivors_in(self, function: str, *mutants: Mutant) -> list[MutantResult]:
         return [result(mutant, "t", MutantState.SURVIVED, function=function) for mutant in mutants]
@@ -218,6 +349,16 @@ SOURCE = (
 OTHER = Mutant(file="src/other.cpp", line=1, column=1, offset=0, operator="ror", original="==", replacement="!=")
 
 
+class HintTest(unittest.TestCase):
+    def survivor(self, operator: str, original: str, replacement: str) -> CombinedResult:
+        mutant = Mutant("src/bits.cpp", 3, 5, 40, operator, original, replacement)
+        [entry] = combine([result(mutant, "t", MutantState.SURVIVED, SurvivorKind.NOT_DETECTED)])
+        return entry
+
+    def test_an_assignment_that_survives_asks_for_the_updated_value(self) -> None:
+        self.assertEqual(hint(self.survivor("asr", "+=", "-=")), "assert the updated value")
+
+
 class SourceExcerptTest(unittest.TestCase):
     def test_caret_points_at_the_operator_and_the_fix_it_shows_the_replacement(self) -> None:
         mutant = Mutant(
@@ -264,6 +405,19 @@ class FileScoresTest(unittest.TestCase):
 
 
 class MarkdownSummaryTest(unittest.TestCase):
+    def test_each_note_about_what_could_not_be_mutated_is_a_paragraph_of_its_own(self) -> None:
+        notes = ["2 lines are only evaluated by the compiler", "src/table.hpp is executed by no test"]
+        self.assertEqual(
+            markdown_summary([], threshold=None, no_mutants="No source line changed.", notes=notes).splitlines()[2:],
+            [
+                "**Nothing was mutation tested.** No source line changed.",
+                "",
+                "⚠️ 2 lines are only evaluated by the compiler",
+                "",
+                "⚠️ src/table.hpp is executed by no test",
+            ],
+        )
+
     def test_summary_has_score_files_and_survivors(self) -> None:
         combined = combine(
             [
@@ -332,6 +486,25 @@ class HtmlReportTest(unittest.TestCase):
         self.assertIn('href="#src/math.cpp:9"', page)
         self.assertNotIn("<script", page)
 
+    def test_the_page_is_one_html_document_that_starts_with_the_score(self) -> None:
+        combined = combine([result(LESS, "t1", MutantState.KILLED), result(PLUS, "t1", MutantState.SURVIVED)])
+        page = html_report(combined, {"src/math.cpp": SOURCE})
+        lines = page.splitlines()
+        self.assertEqual(
+            lines[:3],
+            [
+                "<!DOCTYPE html>",
+                '<html lang="en"><head><meta charset="utf-8">',
+                "<title>mutant_strain mutation report: 50.0%</title>",
+            ],
+        )
+        heading = lines.index("<h1>mutant_strain mutation report</h1>")
+        self.assertEqual(
+            lines[heading + 1 : heading + 3],
+            ['<div class="score low">50.0%</div>', "<p>2 mutants: killed 1, survived 1</p>"],
+        )
+        self.assertTrue(page.endswith("\n</body></html>\n"), page[-40:])
+
     def test_report_without_mutants(self) -> None:
         page = html_report([], {}, "No source line changed since a<b.")
         self.assertIn("<title>mutant_strain mutation report: n/a</title>", page)
@@ -366,6 +539,16 @@ class MutationTestingElementsTest(unittest.TestCase):
             },
         )
         self.assertEqual(file_report["mutants"][1]["status"], "CompileError")
+
+    def test_a_mutant_in_the_call_of_an_assertion_macro_says_so_in_its_description(self) -> None:
+        combined = combine(
+            [result(LESS, "t1", MutantState.SURVIVED, assertion="MY_ASSERT"), result(PLUS, "t1", MutantState.KILLED)]
+        )
+        in_assertion, outside = mutation_testing_elements(combined, {"src/math.cpp": ""})["files"]["src/math.cpp"][
+            "mutants"
+        ]
+        self.assertEqual(in_assertion["description"], "in a call of MY_ASSERT")
+        self.assertNotIn("description", outside)
 
 
 class EventLogTest(unittest.TestCase):

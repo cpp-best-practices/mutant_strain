@@ -24,7 +24,7 @@ from mutant_strain.build import (
     whole_seconds,
 )
 from mutant_strain.config import CONFIG_FILE, Config
-from mutant_strain.console import BOLD, DIM, UiMode
+from mutant_strain.console import BOLD, DIM, GREEN, RED, RESET, YELLOW, Console, UiMode
 from mutant_strain.coverage import FileCoverage
 from mutant_strain.ctest import RunResult, Scheduling
 from mutant_strain.safety_nets import Level, RelaxedSafetyNet, SafetyNet
@@ -254,6 +254,15 @@ class EvaluateCoveredTest(unittest.TestCase):
         self.console.mutant_evaluated.assert_called_once_with(result, "the source", mock.sentinel.line_coverage)
         self.show_mutant.assert_called_once_with("[1/2]", MUTANT, MutantState.SURVIVED, "fast: survived")
 
+    def test_a_result_names_the_assertion_macro_whose_call_the_mutant_lies_in(self) -> None:
+        in_an_assertion = Suppressions(assertions=((MUTANT.offset, MUTANT.offset + 1, "MY_ASSERT"),))
+        self.entry = CoveredMutant(PlannedMutant(self.source, in_an_assertion, MUTANT), self.entry.tests)
+        self.ran_on_the_fast_test(Outcome(MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, "survived"))
+
+        [result] = self.runner.evaluate_covered(0, self.entry, mock.sentinel.events, "[1/2]")
+
+        self.assertEqual(result.assertion, "MY_ASSERT")
+
     def test_the_build_and_the_tests_of_the_mutant_are_shown_under_its_place_in_the_run(self) -> None:
         self.ran_on_the_fast_test(Outcome(MutantState.KILLED, None, "killed"))
         self.runner.evaluate_covered(0, self.entry, mock.sentinel.events, "[1/2]")
@@ -406,6 +415,43 @@ class EstimateTest(unittest.TestCase):
         console.eta_estimated.assert_not_called()
 
 
+class RecordTest(unittest.TestCase):
+    """What a run keeps of a result, in its own list and in the log of its events."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.runner.results, self.runner.killed = [], set()
+        self.runner.remaining_estimate = lambda: 42.0  # type: ignore[method-assign]
+        self.events = mock.Mock()
+
+    def test_the_event_of_a_mutant_says_what_it_is_how_it_ended_and_which_assertion_it_lies_in(self) -> None:
+        survived = (MutantState.SURVIVED, SurvivorKind.NOT_DETECTED)
+        result = MutantResult(MUTANT, "unit", *survived, function="less(int, int)", assertion="MY_ASSERT")
+        self.runner.record(result, self.events)
+        self.events.emit.assert_called_once_with(
+            "mutant",
+            test="unit",
+            id=MUTANT.id,
+            file="src/a.cpp",
+            line=3,
+            column=11,
+            operator="ror",
+            original="<",
+            replacement="<=",
+            state=MutantState.SURVIVED,
+            survivor=SurvivorKind.NOT_DETECTED,
+            assertion="MY_ASSERT",
+            eta=42.0,
+        )
+        self.assertEqual(self.runner.results, [result])
+        self.assertEqual(self.runner.killed, set())
+
+    def test_a_detected_mutant_is_kept_as_killed(self) -> None:
+        self.runner.record(MutantResult(MUTANT, "unit", MutantState.TIMEOUT), self.events)
+        self.assertEqual(self.runner.killed, {MUTANT.id})
+        self.assertIsNone(self.events.emit.call_args.kwargs["assertion"])
+
+
 class RunTheTestsOfAMutantTest(unittest.TestCase):
     """The tests that run on a built mutant, each counted for the estimate."""
 
@@ -494,7 +540,8 @@ class RunTestTest(unittest.TestCase):
         source.coverage.lines = {MUTANT.line: mock.sentinel.line_coverage}
         source.coverage.function_at.return_value = "less(int, int)"
         self.other = replace(MUTANT, replacement=">=")
-        planned = [PlannedMutant(source, Suppressions(), mutant) for mutant in (MUTANT, self.other)]
+        in_an_assertion = Suppressions(assertions=((MUTANT.offset, MUTANT.offset + 1, "MY_ASSERT"),))
+        planned = [PlannedMutant(source, in_an_assertion, mutant) for mutant in (MUTANT, self.other)]
         self.runner.plan_test = lambda test, duration: planned  # type: ignore[method-assign]
         # The first mutant survives. An earlier test killed the second, so this test is not given it.
         survives = Outcome(MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, "survived")
@@ -502,7 +549,8 @@ class RunTestTest(unittest.TestCase):
         self.results = self.runner.run_test("unit", mock.sentinel.events)
 
     def test_a_mutant_the_test_ran_on_is_a_result_and_one_it_was_not_given_is_counted_as_spared(self) -> None:
-        result = MutantResult(MUTANT, "unit", MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, "less(int, int)")
+        survived = (MutantState.SURVIVED, SurvivorKind.NOT_DETECTED)
+        result = MutantResult(MUTANT, "unit", *survived, function="less(int, int)", assertion="MY_ASSERT")
         self.assertEqual(self.results, [result])
         self.console.mutant_evaluated.assert_called_once_with(result, "the source", mock.sentinel.line_coverage)
         self.assertEqual(self.runner.spared, {"unit": 1})
@@ -1964,6 +2012,86 @@ class TestSummaryTest(unittest.TestCase):
         )
         self.assertEqual(style, BOLD)
         console.line.assert_called_once_with("  the painted line")
+
+
+class SummaryShownTest(unittest.TestCase):
+    """The summary that ends a run: what became of the mutants, the score, and where the reports are."""
+
+    def setUp(self) -> None:
+        self.out = io.StringIO()
+        self.runner = object.__new__(Runner)
+        self.runner.console = Console(self.out, io.StringIO(), UiMode.AUTO)
+        self.runner.options = RunOptions(build_dir=Path("/build"), report_dir=Path("report"), threshold=50.0)
+        self.runner.since = None
+        self.runner.compile_time_notes = lambda: ["2 lines are only evaluated by the compiler"]  # type: ignore[method-assign]
+        self.outside = [
+            CombinedResult(
+                replace(MUTANT, line=5), MutantState.SURVIVED, SurvivorKind.NOT_REACHED, None, (), ("unit",)
+            ),
+            CombinedResult(replace(MUTANT, line=6), MutantState.KILLED, None, None, ("unit",), ("unit",)),
+            CombinedResult(replace(MUTANT, line=7), MutantState.KILLED, None, None, ("unit",), ("unit",)),
+            CombinedResult(replace(MUTANT, line=8), MutantState.COMPILE_ERROR, None, None, (), ("unit",)),
+        ]
+        self.in_assertions = [
+            CombinedResult(MUTANT, MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, None, (), ("unit",), "MY_ASSERT"),
+            CombinedResult(replace(MUTANT, line=4), MutantState.KILLED, None, None, ("unit",), ("unit",), "MY_ASSERT"),
+        ]
+
+    def shown(self, combined: list[CombinedResult], score: float | None) -> list[str]:
+        self.runner.show_summary(combined, score)
+        return self.out.getvalue().splitlines()
+
+    def test_the_states_the_score_with_its_threshold_and_the_reports_are_shown(self) -> None:
+        self.assertEqual(
+            self.shown(self.outside, 2 / 3),
+            [
+                "",
+                "▸ Summary",
+                "  mutants   4   killed 2  survived 1  compile_error 1",
+                "  2 lines are only evaluated by the compiler",
+                "  mutation score 66.7%   ✓ meets --threshold 50%",
+                "  html      report/index.html",
+                "  markdown  report/summary.md",
+                "  report    report/report.json",
+                "  events    report/events.jsonl",
+            ],
+        )
+
+    def test_the_score_without_the_mutants_in_assertions_follows_the_score(self) -> None:
+        lines = self.shown([*self.in_assertions, *self.outside], 0.6)
+        self.assertEqual(
+            lines[4:6],
+            [
+                "  mutation score 60.0%   ✓ meets --threshold 50%",
+                "  66.7% without the 2 mutants in assertion macros, 1 of which survived",
+            ],
+        )
+        self.assertEqual(lines[6], "  html      report/index.html")
+
+    def test_in_color_each_part_has_its_style(self) -> None:
+        self.runner.console.color = True
+        lines = self.shown([*self.in_assertions, *self.outside], 0.6)
+        self.assertEqual(
+            lines[2:6],
+            [
+                f"  {DIM}mutants {RESET}  6   {GREEN}killed 3{RESET}  {BOLD}{RED}survived 2{RESET}  "
+                f"{DIM}compile_error 1{RESET}",
+                f"  {YELLOW}2 lines are only evaluated by the compiler{RESET}",
+                f"  {BOLD}mutation score{RESET} {BOLD}{YELLOW}60.0%{RESET}   {DIM}✓ meets --threshold 50%{RESET}",
+                f"  {DIM}66.7% without the 2 mutants in assertion macros, 1 of which survived{RESET}",
+            ],
+        )
+
+    def test_in_color_the_reason_for_no_mutants_stands_out(self) -> None:
+        self.runner.console.color = True
+        self.assertEqual(self.shown([], None)[3], f"  {BOLD}{YELLOW}No mutants were generated.{RESET}")
+
+    def test_a_run_without_mutants_says_why_and_has_no_score(self) -> None:
+        self.assertEqual(
+            self.shown([], None)[2:5],
+            ["  mutants   none", "  No mutants were generated.", "  2 lines are only evaluated by the compiler"],
+        )
+        self.assertIn("  mutation score n/a", self.out.getvalue().splitlines())
 
 
 class RequireMutantsTest(unittest.TestCase):
