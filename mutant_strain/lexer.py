@@ -2,7 +2,7 @@
 
 import enum
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 
@@ -13,6 +13,8 @@ class TokenKind(enum.Enum):
     CHAR = enum.auto()
     OPERATOR = enum.auto()
     COMMENT = enum.auto()
+    # A preprocessor directive, from its `#` to the end of its last line.
+    DIRECTIVE = enum.auto()
 
 
 @dataclass(frozen=True, slots=True)
@@ -174,7 +176,7 @@ class _Scanner:
         elif self.source.startswith("/*", self.offset):
             self.emit(TokenKind.COMMENT, self.end_of_block_comment())
         elif char == "#" and self.at_line_start():
-            self.advance_to(self.end_of_directive())
+            self.emit(TokenKind.DIRECTIVE, self.end_of_directive())
         elif char == '"':
             self.emit(TokenKind.STRING, self.end_of_quoted(self.offset, '"'))
         elif char == "'":
@@ -190,8 +192,62 @@ class _Scanner:
 def tokenize(source: str) -> list[Token]:
     scanner = _Scanner(source)
     while scanner.offset < len(source):
+        start = scanner.offset
         scanner.scan_one()
+        if scanner.offset <= start:
+            # Every step reads at least one character. A step that read none would be taken for ever, and one that
+            # went back would add its tokens again until the memory is full.
+            raise RuntimeError(f"the lexer did not move on from offset {start}")
     return scanner.tokens
+
+
+NOT_COMPILED = frozenset({TokenKind.COMMENT, TokenKind.DIRECTIVE})
+# The directives that choose which code is compiled, by what each one does to the choice: start it, go on to the
+# next branch, or end it.
+BRANCH_POINTS = {
+    "if": "if",
+    "ifdef": "if",
+    "ifndef": "if",
+    "elif": "else",
+    "elifdef": "else",
+    "elifndef": "else",
+    "else": "else",
+    "endif": "endif",
+}
+_DIRECTIVE_NAME = re.compile(r"#\s*(\w+)")
+
+
+def compiled(tokens: Iterable[Token]) -> list[Token]:
+    """The tokens that the compiler compiles: neither the comments nor the preprocessor directives."""
+    return [token for token in tokens if token.kind not in NOT_COMPILED]
+
+
+def branch_points(tokens: Iterable[Token]) -> dict[int, list[str]]:
+    """Where the preprocessor chooses between branches of the code: `if`, `else` and `endif`, in their order.
+
+    The key is the index, in `compiled(tokens)`, of the token that follows the directives, which is the number of
+    compiled tokens when nothing follows them.
+    """
+    points: dict[int, list[str]] = {}
+    index = 0
+    for token in tokens:
+        if token.kind is TokenKind.DIRECTIVE:
+            name = _DIRECTIVE_NAME.match(token.text)
+            if name is not None and name.group(1) in BRANCH_POINTS:
+                points.setdefault(index, []).append(BRANCH_POINTS[name.group(1)])
+        elif token.kind is not TokenKind.COMMENT:
+            index += 1
+    return points
+
+
+def is_operator(tokens: Sequence[Token], index: int, *texts: str) -> bool:
+    """Whether `tokens[index]` is there and is one of the operators `texts`."""
+    return 0 <= index < len(tokens) and tokens[index].kind is TokenKind.OPERATOR and tokens[index].text in texts
+
+
+def is_name(tokens: Sequence[Token], index: int, *names: str) -> bool:
+    """Whether `tokens[index]` is there and is one of the identifiers `names`, keywords among them."""
+    return 0 <= index < len(tokens) and tokens[index].kind is TokenKind.IDENTIFIER and tokens[index].text in names
 
 
 OPENING_BRACKETS = frozenset({"(", "[", "{"})

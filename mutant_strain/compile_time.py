@@ -9,7 +9,7 @@ import re
 from collections.abc import Collection, Sequence
 
 from .coverage import FileCoverage
-from .lexer import Token, TokenKind, closing_bracket, tokenize
+from .lexer import Token, TokenKind, closing_bracket, compiled, tokenize
 
 COMPILE_TIME_SPECIFIERS = frozenset({"constexpr", "consteval"})
 NOT_COMPILE_TIME = "not mutated: evaluated at compile time only"
@@ -89,7 +89,7 @@ def _is_function_specifier(tokens: Sequence[Token], index: int) -> bool:
 
 def constexpr_function_lines(source: str) -> set[int]:
     """The lines of every `constexpr` or `consteval` function in `source`, from its specifier to its closing brace."""
-    code = [token for token in tokenize(source) if token.kind is not TokenKind.COMMENT]
+    code = compiled(tokenize(source))
     return {
         line
         for index in range(len(code))

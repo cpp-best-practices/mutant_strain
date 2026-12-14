@@ -101,6 +101,10 @@ class ConstexprFunctionLinesTest(unittest.TestCase):
         )
         self.assertEqual(constexpr_function_lines(source), {3, 4, 5, 6, 7, 8})
 
+    def test_a_preprocessor_directive_does_not_part_an_if_from_its_constexpr(self) -> None:
+        source = "int f(int a) {\n  if\n#line 9\n  constexpr (sizeof(int) == 4) { return a; }\n  return 0;\n}\n"
+        self.assertEqual(constexpr_function_lines(source), set())
+
     def test_an_unterminated_function_spans_nothing(self) -> None:
         self.assertEqual(constexpr_function_lines("constexpr int broken(int value) { return value"), set())
 

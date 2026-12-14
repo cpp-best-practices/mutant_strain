@@ -67,14 +67,6 @@ class EngineCases(EngineCasesBase):
         mutants = generate_mutants("f.cpp", source, lines={2}, max_per_line=1, engine=self.engine)
         self.assertEqual([(mutant.line, mutant.replacement) for mutant in mutants], [(2, "<=")])
 
-
-class LexerEngineTest(EngineCases, unittest.TestCase):
-    engine = Engine.LEXER
-
-
-class DeclaratorCases(EngineCases):
-    """Engines that parse C++ know that `*` and `&&` in a declaration are not operators."""
-
     def test_declarators_are_not_mutated(self) -> None:
         source = (
             "using Value = int;\n"
@@ -88,13 +80,17 @@ class DeclaratorCases(EngineCases):
         self.assertEqual(self.summary(source), [])
 
 
+class LexerEngineTest(EngineCases, unittest.TestCase):
+    engine = Engine.LEXER
+
+
 @unittest.skipUnless(tree_sitter_engine.is_available(), "needs the tree-sitter and tree-sitter-cpp packages")
-class TreeSitterEngineTest(DeclaratorCases, unittest.TestCase):
+class TreeSitterEngineTest(EngineCases, unittest.TestCase):
     engine = Engine.TREE_SITTER
 
 
 @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
-class CppcheckEngineTest(DeclaratorCases, unittest.TestCase):
+class CppcheckEngineTest(EngineCases, unittest.TestCase):
     engine = Engine.CPPCHECK
 
     def test_a_source_cppcheck_cannot_parse_is_an_error(self) -> None:
