@@ -398,21 +398,22 @@ class RunHeader(Static):
 
     def __init__(self) -> None:
         super().__init__()
+        # The columns of the first row that show the safety net badge, counted from where the content starts.
         self.safety_columns = range(0)
 
     def render_state(self, state: LiveState, paused: bool) -> RenderableType:
         safety = safety_badge(state)
-        badge = run_badge(state, paused)
-        # The badges sit at the right edge, inside one column of padding.
-        end = self.size.width - 1 - len(badge) - (1 if safety else 0)
-        self.safety_columns = range(end - len(safety), end)
-        return Group(
-            header_row(run_position(state), Text.assemble(safety, " " if safety else "", badge)),
-            header_row(run_scores(state), run_timing(state)),
-        )
+        badges = Text.assemble(safety, " " if safety else "", run_badge(state, paused))
+        # The row ends with the badges, without the blank they end with: a right side is drawn without it.
+        badges.rstrip()
+        start = self.size.width - badges.cell_len
+        self.safety_columns = range(start, start + safety.cell_len)
+        return Group(header_row(run_position(state), badges), header_row(run_scores(state), run_timing(state)))
 
     def on_click(self, event: events.Click) -> None:
-        if event.y == 0 and event.x in self.safety_columns:
+        # Not `event.x`, which also counts the padding left of the content.
+        at = event.get_content_offset(self)
+        if at is not None and at.y == 0 and at.x in self.safety_columns:
             # Textual types `app` as its own App; this widget is only ever mounted in a LiveApp.
             self.app.show_safety_nets()  # type: ignore[attr-defined]
 
