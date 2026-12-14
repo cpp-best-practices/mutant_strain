@@ -64,7 +64,7 @@ class LiveStateTest(unittest.TestCase):
     def setUp(self) -> None:
         self.clock = FakeClock()
         self.state = LiveState(self.clock)
-        self.state.set_test("sample_tests", 1, 2)
+        self.state.set_stage("Test 1/2: sample_tests")
         self.state.plan([MUTANT, SECOND_MUTANT])
 
     def test_queue_tracks_each_mutant_and_how_long_it_took(self) -> None:
@@ -129,7 +129,7 @@ class LiveStateTest(unittest.TestCase):
 
     def test_a_state_no_run_has_reached_has_nothing_to_show(self) -> None:
         state = LiveState(self.clock)
-        self.assertEqual((state.test, state.test_name, state.build_command), ("", "", ""))
+        self.assertEqual((state.stage, state.build_command), ("", ""))
         self.assertIsNone(state.current_elapsed())
         self.assertEqual(state.combined(), [])
 
@@ -138,25 +138,25 @@ class LiveStateTest(unittest.TestCase):
         self.state.record_result(survived(MUTANT, "other_tests"), SOURCE, None)
         self.assertEqual(self.state.contexts[MUTANT.id].executions, {"sample_tests": LINE_COVERAGE})
 
-    def test_starting_a_test_drops_the_previous_tests_queue(self) -> None:
+    def test_starting_a_stage_drops_the_queue_of_the_stage_before(self) -> None:
         self.state.start_mutant(1, SOURCE, SECOND_MUTANT)
         plan = self.state.plan_version
-        self.state.set_test("other_tests", 2, 2)
+        self.state.set_stage("Test 2/2: other_tests")
         self.assertEqual(self.state.queue, [])
         self.assertIsNone(self.state.current)
-        self.assertEqual(self.state.test, "Test 2/2: other_tests")
+        self.assertEqual(self.state.stage, "Test 2/2: other_tests")
         self.assertGreater(self.state.plan_version, plan)
 
     def test_finishing_the_run_lists_every_mutant_once_in_its_combined_state(self) -> None:
         self.state.record_result(killed(MUTANT, "sample_tests"), SOURCE, LINE_COVERAGE)
-        self.state.set_test("other_tests", 2, 2)
+        self.state.set_stage("Test 2/2: other_tests")
         self.state.plan([SECOND_MUTANT])
         self.state.record_result(survived(MUTANT, "other_tests"), SOURCE, LINE_COVERAGE)
         self.state.record_result(survived(SECOND_MUTANT, "other_tests"), SOURCE, LINE_COVERAGE)
         self.clock.now += 9
         self.state.finish_run()
         self.assertTrue(self.state.done)
-        self.assertEqual(self.state.test_name, "all tests")
+        self.assertEqual(self.state.stage, "all tests")
         self.assertEqual(
             [(entry.mutant, entry.state) for entry in self.state.queue],
             [(MUTANT, MutantState.KILLED), (SECOND_MUTANT, MutantState.SURVIVED)],
@@ -177,9 +177,9 @@ class LiveStateTest(unittest.TestCase):
         self.clock.now += 40
         self.assertEqual(self.state.remaining_seconds(), 0.0)
 
-    def test_a_new_test_forgets_the_estimate_of_the_previous_one(self) -> None:
+    def test_a_new_stage_forgets_the_estimate_of_the_one_before(self) -> None:
         self.state.set_estimate(30.0)
-        self.state.set_test("other_tests", 2, 2)
+        self.state.set_stage("Test 2/2: other_tests")
         self.assertIsNone(self.state.remaining_seconds())
 
     def test_build_log_counts_every_line_and_keeps_the_latest(self) -> None:

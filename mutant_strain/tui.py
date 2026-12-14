@@ -341,9 +341,7 @@ def run_badge(state: LiveState, paused: bool) -> Text:
 
 
 def run_position(state: LiveState) -> Text:
-    where = Text.assemble(
-        (f" ◆ {NAME} ", "bold black on dark_cyan"), "  ", (state.test_name if state.done else state.test, "bold")
-    )
+    where = Text.assemble((f" ◆ {NAME} ", "bold black on dark_cyan"), "  ", (state.stage, "bold"))
     if state.current is not None and not state.done:
         where.append(f"  ·  mutant {state.current + 1}/{len(state.queue)}")
     return where
@@ -1175,9 +1173,9 @@ class TuiConsole(Console):
 
     # Progress hooks.
 
-    def test_started(self, name: str, number: int, total: int) -> None:
+    def stage_started(self, title: str) -> None:
         self.check_stop()
-        self.live_state.set_test(name, number, total)
+        self.live_state.set_stage(title)
 
     def plan(self, mutants: Sequence[Mutant]) -> None:
         self.live_state.plan(mutants)

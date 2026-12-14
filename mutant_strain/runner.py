@@ -43,7 +43,7 @@ from .compile_time import (
     is_constant_evaluation_failure,
 )
 from .config import CONFIG_FILE, Config, load_config
-from .console import BOLD, DIM, RED, STATE_STYLES, YELLOW, UiMode, create_console, plural, score_style
+from .console import ALL_TESTS, BOLD, DIM, RED, STATE_STYLES, YELLOW, UiMode, create_console, plural, score_style
 from .diagnostics import is_rejected_by_the_toolchain, rejecting_warnings
 from .includes import compiled_from, files_by_target, headers_of_test_programs
 from .coverage import FileCoverage, GcovCoverage, data_files_below, written_below
@@ -1073,6 +1073,11 @@ class Runner:
             return "   " + self.console.paint(f"✗ below --threshold {threshold:g}%", BOLD + RED)
         return "   " + self.console.paint(f"✓ meets --threshold {threshold:g}%", DIM)
 
+    def start_stage(self, title: str) -> None:
+        """Names a stage of the run once, for the heading of the lines and for the header of the TUI."""
+        self.console.heading(title)
+        self.console.stage_started(title)
+
     def run_tests(self, tests: Sequence[str], events: EventLog) -> None:
         """The per-test strategy: each test in turn, with a build of each mutant it covers."""
         if len(tests) > 1:
@@ -1082,16 +1087,14 @@ class Runner:
             )
         width = max(len(test) for test in tests)
         for number, test in enumerate(tests, start=1):
-            self.console.heading(f"Test {number}/{len(tests)}: {test}")
-            self.console.test_started(test, number, len(tests))
+            self.start_stage(f"Test {number}/{len(tests)}: {test}")
             test_results = self.run_test(test, events)
             self.show_test_summary(test, test_results, width)
 
     def baseline_tests(self, tests: Sequence[str], events: EventLog) -> list[BaselinedTest]:
         baselined: list[BaselinedTest] = []
         for number, test in enumerate(tests, start=1):
-            self.console.heading(f"Baseline {number}/{len(tests)}: {test}")
-            self.console.test_started(test, number, len(tests))
+            self.start_stage(f"Baseline {number}/{len(tests)}: {test}")
             duration = self.run_baseline(test, events)
             if duration is None:
                 continue
@@ -1124,6 +1127,8 @@ class Runner:
         if not covered:
             self.console.note("no mutants on the lines the tests execute")
         self.warn_about_bundled_code([entry.planned.mutant for entry in covered])
+        # The baselines are over: without this the TUI would show these mutants under the last test baselined.
+        self.console.stage_started(ALL_TESTS)
         self.console.plan([entry.planned.mutant for entry in covered])
 
     def previous_outcomes(self, entry: CoveredMutant, events: EventLog) -> list[tuple[CoveringTest, Outcome]]:

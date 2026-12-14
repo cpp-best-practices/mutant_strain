@@ -549,6 +549,11 @@ class PlanCoveredMutantsTest(unittest.TestCase):
         self.bundled.assert_called_once_with(mutants)
         self.console.plan.assert_called_once_with(mutants)
 
+    def test_the_plan_is_that_of_all_tests_and_not_of_the_last_one_baselined(self) -> None:
+        self.runner.plan_covered_mutants([covered(MUTANT, 1.0)])
+        hooks = [call for call in self.console.mock_calls if call[0] in ("stage_started", "plan")]
+        self.assertEqual(hooks, [mock.call.stage_started("all tests"), mock.call.plan([MUTANT])])
+
     def test_without_a_mutant_it_says_that_the_tests_execute_none(self) -> None:
         self.runner.plan_covered_mutants([])
         self.console.heading.assert_called_once_with("Mutants")
@@ -571,7 +576,8 @@ class RunTestsTest(unittest.TestCase):
     def test_each_test_is_announced_to_the_console_with_its_number(self) -> None:
         self.runner.run_tests(["unit", "integration"], mock.sentinel.events)
         self.assertEqual(
-            self.console.test_started.call_args_list, [mock.call("unit", 1, 2), mock.call("integration", 2, 2)]
+            self.console.stage_started.call_args_list,
+            [mock.call("Test 1/2: unit"), mock.call("Test 2/2: integration")],
         )
         self.assertEqual(
             self.console.heading.call_args_list, [mock.call("Test 1/2: unit"), mock.call("Test 2/2: integration")]
@@ -660,9 +666,10 @@ class BaselineTestsTest(unittest.TestCase):
             self.console.heading.call_args_list,
             [mock.call("Baseline 1/3: first"), mock.call("Baseline 2/3: second"), mock.call("Baseline 3/3: third")],
         )
+        # The TUI's header is told what the heading says: that this is a baseline, and of which test.
         self.assertEqual(
-            self.console.test_started.call_args_list,
-            [mock.call("first", 1, 3), mock.call("second", 2, 3), mock.call("third", 3, 3)],
+            self.console.stage_started.call_args_list,
+            [mock.call("Baseline 1/3: first"), mock.call("Baseline 2/3: second"), mock.call("Baseline 3/3: third")],
         )
 
 

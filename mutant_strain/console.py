@@ -60,6 +60,11 @@ def wants_color(stream: TextIO, environment: Mapping[str, str] = os.environ) -> 
     return bool(environment.get("FORCE_COLOR")) or is_terminal(stream)
 
 
+# The stage whose mutants belong to no single test: each runs under the tests that cover it. Also what a finished
+# run shows, with every mutant in its state over all the tests.
+ALL_TESTS = "all tests"
+
+
 def paint(text: str, style: str, color: bool) -> str:
     return f"{style}{text}{RESET}" if color and style else text
 
@@ -137,8 +142,8 @@ class Console:
         return work()
 
     # Progress hooks for the live TUI; plain console output shows the same progress as lines.
-    def test_started(self, name: str, number: int, total: int) -> None:
-        pass
+    def stage_started(self, title: str) -> None:
+        """The run goes on to the stage `title` names: a test's baseline, a test's mutants or those of all tests."""
 
     def plan(self, mutants: Sequence[Mutant]) -> None:
         pass

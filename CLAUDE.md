@@ -34,7 +34,8 @@ layout reads well, so look at the TUI before you commit any change to `mutant_st
    and the PNG font has no braille, so the spinner shows as a box.
 4. Check these points, which have regressed before:
    - The header totals match the survivors view, so each mutant is counted once across tests.
-   - The header names the same test as the queue.
+   - The header names the stage that the queue belongs to: a test in a `--strategy per-test` run, `all tests`
+     in a per-mutant run, and never the last test whose baseline ran.
    - Each survivor detail row is padded to `DETAIL_LABEL_WIDTH`.
    - No panel leaves large blank areas while another panel is truncated.
    - At 120x36, every table fits its panel without a horizontal scrollbar.
