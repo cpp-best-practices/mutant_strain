@@ -1,7 +1,9 @@
 import contextlib
 import io
+import os
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from strain.cli import build_parser, options_from_arguments
 from strain.console import UiMode
@@ -57,7 +59,7 @@ class RunOptionsTest(unittest.TestCase):
         self.assertEqual(options.exclude, None)
         self.assertEqual(options.since, None)
         self.assertFalse(options.skip_killed)
-        self.assertIs(options.strategy, Strategy.PER_TEST)
+        self.assertIs(options.strategy, Strategy.PER_MUTANT)
         self.assertIs(options.order, Order.COST)
         self.assertTrue(options.build_cache)
         self.assertIsNone(options.safety_nets)
@@ -75,6 +77,7 @@ class RunOptionsTest(unittest.TestCase):
         self.assertEqual(options.build_dir, Path("build-strain"))
         self.assertEqual((options.include, options.exclude, options.since), ("parser", "slow", "main"))
         self.assertTrue(options.skip_killed)
+        self.assertIs(options.strategy, Strategy.PER_TEST)
         self.assertIs(options.order, Order.SOURCE)
         self.assertIs(options.engine, Engine.LEXER)
         self.assertIs(options.ui, UiMode.JSON)
@@ -98,8 +101,28 @@ class RunOptionsTest(unittest.TestCase):
         self.assertEqual(parse().jobs, 1)
 
     def test_jobs_runs_the_covering_tests_of_a_mutant_in_parallel(self) -> None:
-        self.assertEqual(parse("--strategy", "per-mutant", "-j", "4").jobs, 4)
+        self.assertEqual(parse("-j", "4").jobs, 4)
         self.assertEqual(parse("--jobs", "2").jobs, 2)
+
+    def test_the_help_says_what_each_scheduling_option_chooses_and_what_it_offers(self) -> None:
+        said = io.StringIO()
+        with mock.patch.dict(os.environ, {"COLUMNS": "200"}), contextlib.redirect_stdout(said):
+            with self.assertRaises(SystemExit):
+                parse("--help")
+        # As one line, because the help is wrapped to the width of the terminal.
+        text = " ".join(said.getvalue().split())
+        for expected in (
+            "--strategy {per-test,per-mutant} per-mutant (build each mutant once and run the tests that cover it "
+            "until one detects it) or per-test (build each mutant again for each test, which shows every test that "
+            "detects it)",
+            # Without `-j`, which the help of Python 3.12 and older follows with the N as well.
+            "--jobs N run up to N of the tests covering a mutant at once; not with --strategy per-test",
+            "--skip-killed with --strategy per-test, skip mutants an earlier test already killed",
+            "--order {cost,source} cost (the mutants with the cheapest tests and builds first) or source (by file "
+            "and offset)",
+        ):
+            with self.subTest(expected=expected):
+                self.assertIn(expected, text)
 
     def test_jobs_must_be_positive(self) -> None:
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):

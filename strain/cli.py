@@ -30,13 +30,19 @@ def _add_selection_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--since", metavar="REF", help="mutate only lines changed since a git ref")
 
 
+STRATEGY_HELP = (
+    "per-mutant (build each mutant once and run the tests that cover it until one detects it) or per-test "
+    "(build each mutant again for each test, which shows every test that detects it)"
+)
+
+
 def _add_scheduling_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--strategy",
         type=Strategy,
         choices=list(Strategy),
-        default=Strategy.PER_TEST,
-        help="per-test (rebuild each mutant for each test) or per-mutant (build each mutant once, run until killed)",
+        default=Strategy.PER_MUTANT,
+        help=STRATEGY_HELP,
     )
     parser.add_argument(
         "-j",
@@ -44,9 +50,13 @@ def _add_scheduling_arguments(parser: argparse.ArgumentParser) -> None:
         type=_positive_int,
         default=1,
         metavar="N",
-        help="with --strategy per-mutant, run up to N of the tests covering a mutant at once",
+        help="run up to N of the tests covering a mutant at once; not with --strategy per-test",
     )
-    parser.add_argument("--skip-killed", action="store_true", help="skip mutants an earlier test already killed")
+    parser.add_argument(
+        "--skip-killed",
+        action="store_true",
+        help="with --strategy per-test, skip mutants an earlier test already killed",
+    )
     parser.add_argument(
         "--order",
         type=Order,

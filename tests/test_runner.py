@@ -158,10 +158,31 @@ class ParallelTestsTest(unittest.TestCase):
             self.outcomes()
         self.assertEqual(self.ran, ["test0"])
 
-    def test_jobs_needs_the_per_mutant_strategy(self) -> None:
+    def test_jobs_cannot_be_combined_with_the_per_test_strategy(self) -> None:
         self.runner.options = RunOptions(strategy=Strategy.PER_TEST, jobs=2)
-        with self.assertRaisesRegex(StrainError, "--strategy per-mutant"):
+        with self.assertRaises(StrainError) as refused:
             self.runner.check_jobs()
+        self.assertEqual(
+            str(refused.exception),
+            "--jobs 2 runs the covering tests of a mutant together, and --strategy per-test gives each test a build of "
+            "its own; leave one of them out",
+        )
+
+    def test_jobs_is_announced_under_the_default_strategy(self) -> None:
+        self.runner.options = RunOptions(jobs=3)
+        self.runner.console = mock.Mock()
+        self.runner.check_jobs()
+        self.runner.console.step.assert_called_once_with(
+            "--jobs 3: up to 3 covering tests of each mutant run at a time"
+        )
+
+    def test_one_job_is_not_announced_under_either_strategy(self) -> None:
+        for strategy in Strategy:
+            with self.subTest(strategy=strategy):
+                self.runner.options = RunOptions(strategy=strategy)
+                self.runner.console = mock.Mock()
+                self.runner.check_jobs()
+                self.runner.console.step.assert_not_called()
 
 
 class EvaluateCoveredTest(unittest.TestCase):
@@ -320,13 +341,45 @@ class PlanTest(unittest.TestCase):
 
 
 class RunTestsTest(unittest.TestCase):
+    """The per-test strategy: one test after the other, each with all the mutants it covers."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        results = {"unit": [mock.sentinel.result_of_unit], "integration": []}
+        self.run_test = self.runner.run_test = mock.Mock(  # type: ignore[method-assign]
+            side_effect=lambda test, events: results[test]
+        )
+        self.show_test_summary = self.runner.show_test_summary = mock.Mock()  # type: ignore[method-assign]
+
     def test_each_test_is_announced_to_the_console_with_its_number(self) -> None:
-        runner = object.__new__(Runner)
-        console = runner.console = mock.Mock()
-        runner.run_test = lambda test, events: []  # type: ignore[method-assign]
-        runner.show_test_summary = mock.Mock()  # type: ignore[method-assign]
-        runner.run_tests(["unit", "integration"], mock.sentinel.events)
-        self.assertEqual(console.test_started.call_args_list, [mock.call("unit", 1, 2), mock.call("integration", 2, 2)])
+        self.runner.run_tests(["unit", "integration"], mock.sentinel.events)
+        self.assertEqual(
+            self.console.test_started.call_args_list, [mock.call("unit", 1, 2), mock.call("integration", 2, 2)]
+        )
+        self.assertEqual(
+            self.console.heading.call_args_list, [mock.call("Test 1/2: unit"), mock.call("Test 2/2: integration")]
+        )
+
+    def test_each_test_runs_its_mutants_and_its_summary_leaves_room_for_the_longest_name(self) -> None:
+        self.runner.run_tests(["unit", "integration"], mock.sentinel.events)
+        events = mock.sentinel.events
+        self.assertEqual(self.run_test.call_args_list, [mock.call("unit", events), mock.call("integration", events)])
+        self.assertEqual(
+            self.show_test_summary.call_args_list,
+            [mock.call("unit", [mock.sentinel.result_of_unit], len("integration")), mock.call("integration", [], 11)],
+        )
+
+    def test_with_several_tests_the_run_says_how_often_a_mutant_may_be_built(self) -> None:
+        self.runner.run_tests(["unit", "integration"], mock.sentinel.events)
+        self.console.note.assert_called_once_with(
+            "--strategy per-test builds a mutant again for each test that covers it, up to 2 times here; "
+            "per-mutant, the default, builds it once"
+        )
+
+    def test_with_one_test_a_mutant_is_built_once_and_nothing_is_said(self) -> None:
+        self.runner.run_tests(["unit"], mock.sentinel.events)
+        self.console.note.assert_not_called()
 
 
 class BuildMutantTest(unittest.TestCase):
