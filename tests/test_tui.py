@@ -5,6 +5,7 @@ import time
 import unittest
 from unittest import mock
 
+from mutant_strain import NAME
 from mutant_strain.coverage import LineCoverage
 from mutant_strain.live_state import Tally
 from mutant_strain.mutators import Mutant
@@ -27,6 +28,7 @@ if HAS_TEXTUAL:
         TuiConsole,
         diff_view,
         header_row,
+        run_position,
     )
 
 SOURCE = "int clamp(int a, int b)\n{\n    if (a < b)\n        return a;\n    return b;\n}\n"
@@ -42,6 +44,9 @@ def survived(mutant: Mutant, test: str = "sample_tests") -> MutantResult:
 
 def killed(mutant: Mutant, test: str = "other_tests") -> MutantResult:
     return MutantResult(mutant, test, MutantState.KILLED, None, "clamp(int, int)")
+
+
+ASAN_OFF = "fails in 2 translation unit(s), e.g. src/clamp.cpp"
 
 
 def text_of(renderable: object, width: int = 120) -> str:
@@ -95,6 +100,45 @@ class HeaderRowTest(unittest.TestCase):
     def test_a_right_side_wider_than_the_row_is_cut_and_not_wrapped(self) -> None:
         # The header is two lines high: a row that wraps would push the other one out of sight.
         self.assertEqual(self.row("left", "two words", 6), "…two …\n")
+
+
+@unittest.skipUnless(HAS_TEXTUAL, "the TUI needs Textual")
+class RunHeaderTest(unittest.TestCase):
+    """The first row of the header, drawn without an app."""
+
+    def setUp(self) -> None:
+        self.console = make_console()
+        self.console.stage_started("all tests")
+        self.header = RunHeader()
+
+    def first_row(self, width: int, paused: bool = False) -> str:
+        return text_of(self.header.render_state(self.console.live_state, paused), width).splitlines()[0]
+
+    def test_the_position_is_the_name_of_the_tool_on_a_badge_and_then_the_stage_in_bold(self) -> None:
+        position = run_position(self.console.live_state)
+        self.assertEqual(position.plain, f" ◆ {NAME}   all tests")
+        self.assertEqual(
+            [(position.plain[span.start : span.end], span.style) for span in position.spans],
+            [(f" ◆ {NAME} ", "bold black on dark_cyan"), ("all tests", "bold")],
+        )
+
+    def test_a_row_as_wide_as_the_position_and_the_state_of_the_run_shows_both_whole(self) -> None:
+        self.console.run_finished()
+        row = f" ◆ {NAME}   all tests ✔ finished"
+        self.assertEqual(self.first_row(len(row)), row)
+
+    def test_the_safety_net_badge_stands_before_the_state_of_the_run_with_a_blank_between_them(self) -> None:
+        self.console.safety_nets_checked([RelaxedSafetyNet(SafetyNet.ASAN, Level.IGNORE, ASAN_OFF)], [])
+        self.console.run_finished()
+        # Each badge has a blank on either side of its text, which makes three with the one between them.
+        self.assertRegex(self.first_row(80), r"all tests +! 1 safety net off   ✔ finished$")
+
+    def test_a_paused_run_says_so_in_place_of_what_it_is_doing(self) -> None:
+        self.assertRegex(self.first_row(80, paused=True), r"‖ pausing after this mutant$")
+        self.assertRegex(self.first_row(80, paused=False), r" preparing$")
+
+    def test_no_column_takes_a_click_before_the_first_row_is_drawn(self) -> None:
+        self.assertEqual(self.header.safety_columns, range(0))
 
 
 @unittest.skipUnless(HAS_TEXTUAL, "the TUI needs Textual")
@@ -502,7 +546,6 @@ class TuiConsoleTest(unittest.TestCase):
         console.worker.join.assert_not_called()
 
 
-ASAN_OFF = "fails in 2 translation unit(s), e.g. src/clamp.cpp"
 LTO_ON = "fails for the whole build (CMAKE_INTERPROCEDURAL_OPTIMIZATION=ON)"
 
 
