@@ -131,7 +131,6 @@ class LiveState:
         self.plan_version = 0
         self.build_version = 0
         self.status = ""
-        self.paused = False
         self.waiting = False
         self.stopping = False
         self.done = False
@@ -237,7 +236,6 @@ class LiveState:
         """Ends the run with every mutant in the queue, in its state combined over all tests."""
         with self.lock:
             self.done = True
-            self.paused = False
             self.finished_at = self.clock()
             self.stage = ALL_TESTS
             self._set_queue(

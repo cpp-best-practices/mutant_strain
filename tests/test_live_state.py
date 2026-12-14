@@ -127,6 +127,16 @@ class LiveStateTest(unittest.TestCase):
         spared = {tally.name: tally.spared for tally in self.state.test_tallies()}
         self.assertEqual(spared, {"other_tests": 0, "sample_tests": 2})
 
+    def test_a_new_state_has_changed_nothing_and_is_neither_waiting_nor_stopping_nor_done(self) -> None:
+        state = LiveState(self.clock)
+        self.assertEqual((state.version, state.results_version, state.plan_version, state.build_version), (0, 0, 0, 0))
+        for flag in (state.waiting, state.stopping, state.done):
+            self.assertIs(flag, False)
+        self.assertEqual((state.status, state.holding_nets), ("", []))
+        self.assertIsNone(state.finished_at)
+        self.clock.now += 3
+        self.assertEqual(state.elapsed(), 3)
+
     def test_a_state_no_run_has_reached_has_nothing_to_show(self) -> None:
         state = LiveState(self.clock)
         self.assertEqual((state.stage, state.build_command), ("", ""))
@@ -165,6 +175,18 @@ class LiveStateTest(unittest.TestCase):
         self.clock.now += 50
         self.assertEqual(self.state.elapsed(), 9)
         self.assertIsNone(self.state.remaining_seconds())
+
+    def test_the_queue_of_a_finished_run_keeps_how_long_each_mutant_took(self) -> None:
+        self.state.start_mutant(0, SOURCE, MUTANT)
+        self.clock.now += 2.5
+        self.state.finish_mutant(0, MutantState.KILLED)
+        self.state.record_result(killed(MUTANT), SOURCE, LINE_COVERAGE)
+        # The second mutant was never built: an earlier run's journal gave its result.
+        self.state.record_result(survived(SECOND_MUTANT), SOURCE, LINE_COVERAGE)
+        self.state.finish_run()
+        self.assertEqual(
+            [(entry.mutant, entry.duration) for entry in self.state.queue], [(MUTANT, 2.5), (SECOND_MUTANT, None)]
+        )
 
     def test_eta_counts_down_from_the_runners_cost_estimate(self) -> None:
         self.state.start_mutant(0, SOURCE, MUTANT)
