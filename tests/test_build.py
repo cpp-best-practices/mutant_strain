@@ -17,6 +17,7 @@ from strain.build import (
     Target,
     build,
     build_command,
+    version_text,
     built_with,
     cmake_is_true,
     generator_warning,
@@ -220,6 +221,19 @@ class CoverageFlagsTest(unittest.TestCase):
         self.assertFalse(compile_command("--coverage").has_source_based_coverage())
 
 
+class VersionTextTest(unittest.TestCase):
+    def test_it_is_what_the_program_prints_when_asked_for_its_version(self) -> None:
+        said = subprocess.CompletedProcess([], 0, stdout="cmake version 3.28.3\n")
+        with mock.patch("strain.build.subprocess.run", return_value=said) as run:
+            self.assertEqual(version_text("cmake"), "cmake version 3.28.3\n")
+        run.assert_called_once_with(["cmake", "--version"], capture_output=True, text=True, check=True)
+
+    def test_a_program_that_is_not_there_or_that_fails_names_none(self) -> None:
+        for problem in (FileNotFoundError("cmake"), subprocess.CalledProcessError(1, ["cmake", "--version"])):
+            with self.subTest(problem=problem), mock.patch("strain.build.subprocess.run", side_effect=problem):
+                self.assertIsNone(version_text("cmake"))
+
+
 class TimesOfTheBuildToolTest(unittest.TestCase):
     """How finely the build tool of a build folder compares the times of files."""
 
@@ -236,9 +250,7 @@ class TimesOfTheBuildToolTest(unittest.TestCase):
             with self.subTest(output=output):
                 stamp, run = self.stamp(self.NINJA, output)
                 self.assertIs(stamp, nanoseconds)
-                run.assert_called_once_with(
-                    ["/opt/bin/ninja", "--version"], capture_output=True, text=True, check=False
-                )
+                run.assert_called_once_with(["/opt/bin/ninja", "--version"], capture_output=True, text=True, check=True)
 
     def test_an_older_ninja_and_one_that_names_no_version_are_taken_to_compare_whole_seconds(self) -> None:
         for output in ("1.8.2\n", "0.13.0\n", "", "ninja: error: unknown option\n"):
@@ -249,9 +261,10 @@ class TimesOfTheBuildToolTest(unittest.TestCase):
         cache = {**self.NINJA, "CMAKE_GENERATOR": "Ninja Multi-Config"}
         self.assertIs(self.stamp(cache, "1.12.1\n")[0], nanoseconds)
 
-    def test_a_ninja_that_cannot_be_run_is_taken_to_compare_whole_seconds(self) -> None:
-        with mock.patch("strain.build.subprocess.run", side_effect=FileNotFoundError("/opt/bin/ninja")):
-            self.assertIs(stamp_for(self.NINJA), whole_seconds)
+    def test_a_ninja_that_cannot_be_run_or_that_fails_is_taken_to_compare_whole_seconds(self) -> None:
+        for problem in (FileNotFoundError("/opt/bin/ninja"), subprocess.CalledProcessError(1, ["/opt/bin/ninja"])):
+            with self.subTest(problem=problem), mock.patch("strain.build.subprocess.run", side_effect=problem):
+                self.assertIs(stamp_for(self.NINJA), whole_seconds)
 
     def test_any_other_tool_is_taken_to_compare_whole_seconds_without_being_asked(self) -> None:
         caches: tuple[dict[str, str], ...] = (
@@ -302,9 +315,18 @@ class GeneratorTest(unittest.TestCase):
 
     def test_build_command_passes_the_job_count(self) -> None:
         self.assertEqual(
-            build_command(Path("b"), "t", jobs=6), ["cmake", "--build", "b", "--target", "t", "--parallel", "6"]
+            build_command(Path("b"), ["t"], jobs=6), ["cmake", "--build", "b", "--target", "t", "--parallel", "6"]
         )
         self.assertEqual(build_command(Path("b")), ["cmake", "--build", "b"])
+
+    def test_build_command_names_every_target_in_the_one_call(self) -> None:
+        self.assertEqual(
+            build_command(Path("b"), ["unit_tests", "helper", "driver"]),
+            ["cmake", "--build", "b", "--target", "unit_tests", "helper", "driver"],
+        )
+
+    def test_build_command_without_a_target_builds_everything_with_the_jobs(self) -> None:
+        self.assertEqual(build_command(Path("b"), [], jobs=2), ["cmake", "--build", "b", "--parallel", "2"])
 
 
 class BuildFolderTest(unittest.TestCase):
@@ -434,7 +456,7 @@ class TargetBuildTest(unittest.TestCase):
         self.assertEqual(library.dependencies, set())
 
     def test_targets_know_where_their_object_files_go(self) -> None:
-        self.assertTrue(build(self.build_dir, "sample_tests"))
+        self.assertTrue(build(self.build_dir, ["sample_tests"]))
         artifacts = target_artifacts(self.build_dir)
         compiled = artifacts[self.build_dir / "libsample.a"].objects / "src" / "sample.cpp.o"
         self.assertTrue(compiled.is_file(), compiled)
@@ -448,16 +470,21 @@ class TargetBuildTest(unittest.TestCase):
         (source_dir / "tools" / "CMakeLists.txt").write_text("add_executable(helper helper.cpp)\n")
         (source_dir / "tools" / "helper.cpp").write_text("int main() {}\n")
         subprocess.run(["cmake", "-S", str(source_dir), "-B", str(build_dir)], check=True, capture_output=True)
-        self.assertTrue(build(build_dir, "helper"))
+        self.assertTrue(build(build_dir, ["helper"]))
 
         helper = target_artifacts(build_dir)[build_dir / "tools" / "helper"]
 
         self.assertTrue((helper.objects / "helper.cpp.o").is_file(), helper.objects)
 
     def test_building_a_target_leaves_other_targets_alone(self) -> None:
-        self.assertTrue(build(self.build_dir, "sample_tests"))
+        self.assertTrue(build(self.build_dir, ["sample_tests"]))
         self.assertTrue((self.build_dir / "sample_tests").is_file())
         self.assertFalse((self.build_dir / "other_tests").exists())
+
+    def test_one_build_makes_every_target_it_is_given(self) -> None:
+        self.assertTrue(build(self.build_dir, ["sample_tests", "other_tests"]))
+        self.assertTrue((self.build_dir / "sample_tests").is_file())
+        self.assertTrue((self.build_dir / "other_tests").is_file())
 
 
 @unittest.skipUnless(shutil.which("cmake"), "needs cmake")
@@ -483,7 +510,7 @@ class BuildStepsTest(unittest.TestCase):
         build_dir = self.source.parent / "build"
         subprocess.run(["cmake", "-S", str(self.source), "-B", str(build_dir)], check=True, capture_output=True)
         lines: list[str] = []
-        self.assertTrue(build(build_dir, None, lines.append, None, environ))
+        self.assertTrue(build(build_dir, [], lines.append, None, environ))
         return lines
 
     def test_the_steps_of_a_build_get_the_variables_it_is_given_on_top_of_the_environment(self) -> None:
@@ -505,9 +532,11 @@ class BuildProcessTest(unittest.TestCase):
     def test_a_build_runs_the_command_for_its_target_and_its_number_of_jobs(self) -> None:
         with mock.patch("strain.build.subprocess.Popen") as popen:
             popen.return_value.__enter__.return_value.stdout = []
-            build(Path("/build"), "sample_tests", jobs=3)
+            build(Path("/build"), ["sample_tests", "other_tests"], jobs=3)
         [command] = popen.call_args.args
-        self.assertEqual(command, ["cmake", "--build", "/build", "--target", "sample_tests", "--parallel", "3"])
+        self.assertEqual(
+            command, ["cmake", "--build", "/build", "--target", "sample_tests", "other_tests", "--parallel", "3"]
+        )
 
 
 if __name__ == "__main__":

@@ -1,11 +1,10 @@
 """What the build folder must provide before strain can mutation test at all; unlike safety nets, none can be ignored."""
 
 import re
-import subprocess
 from collections.abc import Sequence
 
 from . import NAME
-from .build import CompileCommand, CompilerIdentity
+from .build import CompileCommand, CompilerIdentity, version_text
 
 SOURCE_BASED_COVERAGE = (
     "the build uses Clang source-based coverage (-fprofile-instr-generate/-fcoverage-mapping), which the gcov backend "
@@ -13,6 +12,10 @@ SOURCE_BASED_COVERAGE = (
 )
 GCOV_MISSING = f"gcov was not found on PATH; {NAME} reads the coverage of every test with gcov"
 GCOV_VERSION = re.compile(r"LLVM version (\d[\w.]*)|(\d+\.\d+(?:\.\d+)?)\s*$")
+CMAKE_MISSING = f"cmake was not found on PATH; {NAME} builds every mutant with `cmake --build`"
+CMAKE_VERSION = re.compile(r"cmake version (\d+)\.(\d+)")
+# Since this version one `cmake --build` takes several targets, which is how all the programs of a mutant are built.
+FIRST_CMAKE_WITH_SEVERAL_TARGETS = (3, 15)
 
 
 def flags_variables(commands: Sequence[CompileCommand]) -> list[str]:
@@ -38,10 +41,24 @@ def coverage_problem(commands: Sequence[CompileCommand]) -> str | None:
 
 
 def gcov_version_text() -> str | None:
-    try:
-        return subprocess.run(["gcov", "--version"], capture_output=True, text=True, check=True).stdout
-    except (OSError, subprocess.CalledProcessError):
+    return version_text("gcov")
+
+
+def cmake_problem(printed: str | None) -> str | None:
+    """Why the cmake that `printed` this for its version cannot build the mutants, or None when it can."""
+    if printed is None:
+        return CMAKE_MISSING
+    version = CMAKE_VERSION.search(printed)
+    if version is None:
+        lines = printed.splitlines()
+        return f"the version of cmake cannot be read from what `cmake --version` prints: {lines[0] if lines else 'nothing'}"
+    if (int(version[1]), int(version[2])) >= FIRST_CMAKE_WITH_SEVERAL_TARGETS:
         return None
+    needed = ".".join(str(part) for part in FIRST_CMAKE_WITH_SEVERAL_TARGETS)
+    return (
+        f"cmake is version {version[1]}.{version[2]}, and {NAME} needs CMake {needed} or later: it builds all the "
+        "programs that test a mutant with one `cmake --build`, which older versions cannot do"
+    )
 
 
 def gcov_identity(version_text: str) -> CompilerIdentity | None:
@@ -91,8 +108,8 @@ def no_coverage_data(test: str, commands: Sequence[CompileCommand]) -> str:
 
 
 def prerequisite_problems(
-    commands: Sequence[CompileCommand], compiler: CompilerIdentity | None, version_text: str | None
+    commands: Sequence[CompileCommand], compiler: CompilerIdentity | None, gcov: str | None, cmake: str | None
 ) -> list[str]:
-    return [
-        problem for problem in (coverage_problem(commands), gcov_problem(compiler, version_text)) if problem is not None
-    ]
+    """What keeps a run from starting, given what `gcov` and `cmake` print for their versions."""
+    found = (coverage_problem(commands), gcov_problem(compiler, gcov), cmake_problem(cmake))
+    return [problem for problem in found if problem is not None]

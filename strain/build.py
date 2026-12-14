@@ -7,7 +7,7 @@ import re
 import shlex
 import subprocess
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -149,10 +149,23 @@ def parallel_jobs(cache: Mapping[str, str], environ: Mapping[str, str], cpu_coun
     return cpu_count
 
 
-def build_command(build_dir: Path, target: str | None = None, jobs: int | None = None) -> list[str]:
+def version_text(program: str) -> str | None:
+    """What `program` prints when it is asked for its version; None when it cannot be run or fails."""
+    try:
+        return subprocess.run([program, "--version"], capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def build_command(build_dir: Path, targets: Sequence[str] = (), jobs: int | None = None) -> list[str]:
+    """The one call that builds `targets` and what they depend on, or the whole build folder when there are none.
+
+    One call for all of them, because the build tool then compiles for them side by side: a call for each would
+    leave processors idle while a target with one large source compiles.
+    """
     command = ["cmake", "--build", str(build_dir)]
-    if target is not None:
-        command += ["--target", target]
+    if targets:
+        command += ["--target", *targets]
     if jobs is not None:
         command += ["--parallel", str(jobs)]
     return command
@@ -164,18 +177,18 @@ def _discard(line: str) -> None:
 
 def build(
     build_dir: Path,
-    target: str | None = None,
+    targets: Sequence[str] = (),
     on_output: Callable[[str], None] = _discard,
     jobs: int | None = None,
     environ: Mapping[str, str] | None = None,
 ) -> bool:
-    """Builds `target` and what it depends on, or the whole build folder when there is no target.
+    """Builds `targets` and what they depend on, or the whole build folder when there are none.
 
     Passes each line the build prints to `on_output` as it arrives. The steps of the build get the variables of
     `environ` on top of the environment.
     """
     with subprocess.Popen(
-        build_command(build_dir, target, jobs),
+        build_command(build_dir, targets, jobs),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         errors="replace",  # which also makes the output text
@@ -211,11 +224,8 @@ FIRST_NINJA_WITH_FINE_TIMES = (1, 9)
 
 def ninja_version(program: str) -> tuple[int, int] | None:
     """The version of the Ninja at `program`, or None when it cannot be run or names none."""
-    try:
-        said = subprocess.run([program, "--version"], capture_output=True, text=True, check=False).stdout
-    except OSError:
-        return None
-    version = NINJA_VERSION.match(said)
+    said = version_text(program)
+    version = None if said is None else NINJA_VERSION.match(said)
     return None if version is None else (int(version[1]), int(version[2]))
 
 
