@@ -308,6 +308,16 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual((self.root / "src" / "sample.cpp").read_bytes(), self.original_source)
         self.assertTrue((self.report_dir / "events.jsonl").is_file())
 
+    def assert_action_items(self, stdout: str) -> None:
+        self.assertIn(
+            "1. clamp_to_zero() is pseudo-tested: 2 mutants survive in it and none is detected, so nothing checks its "
+            "result",
+            stdout,
+        )
+        # `both` has one mutant, which shows a case that no test has and not that nothing checks its result.
+        self.assertNotIn("both() is pseudo-tested", stdout)
+        self.assertIn("`&&` → `||` survived (not_reached), the only mutant tested in both(): add a test input", stdout)
+
     def assert_single_test_log(self, stdout: str) -> None:
         self.assertIn("sample_tests   score 40.0%   killed 1  sanitizer 1  timeout 0  survived 3", stdout)
         # Every log starts with the version that wrote it.
@@ -322,7 +332,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("rejected by -fsyntax-only", stdout)
         self.assertIn("✓ sources restored and rebuilt", stdout)
         self.assertIn("mutation score 40.0%   ✗ below --threshold 50%", stdout)
-        self.assertIn("clamp_to_zero() is pseudo-tested: nothing checks its result", stdout)
+        self.assert_action_items(stdout)
         self.assertIn(f"{self.root.resolve() / 'src' / 'sample.cpp'}:7:13: warning: survived [ror]", stdout)
         self.assertIn("    7 |   if (value < 0) { return 0; }\n      |             ^\n      |             <=\n", stdout)
         self.assertIn("▸ Files", stdout)
