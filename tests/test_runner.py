@@ -24,9 +24,11 @@ from mutant_strain.build import (
     whole_seconds,
 )
 from mutant_strain.config import CONFIG_FILE, Config
-from mutant_strain.console import BOLD, DIM
+from mutant_strain.console import BOLD, DIM, UiMode
 from mutant_strain.coverage import FileCoverage
 from mutant_strain.ctest import RunResult, Scheduling
+from mutant_strain.safety_nets import Level, RelaxedSafetyNet, SafetyNet
+from mutant_strain.safety_nets import describe as describe_safety_net
 from mutant_strain.runner import (
     CoveredMutant,
     CoveringTest,
@@ -38,6 +40,7 @@ from mutant_strain.runner import (
     Strategy,
     RunError,
     batches,
+    cmake_source_dir,
     listed,
     needs_git,
     order_mutants,
@@ -45,6 +48,35 @@ from mutant_strain.runner import (
 )
 
 MUTANT = Mutant("src/a.cpp", 3, 11, 40, "ror", "<", "<=")
+
+
+class CmakeSourceDirTest(unittest.TestCase):
+    """Where the sources are, as the build folder's cache says, and what is wrong with a folder that does not say."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.build_dir = Path(folder.name).resolve() / "build"
+        self.build_dir.mkdir()
+
+    def test_the_cache_names_the_source_folder_which_is_made_absolute_and_plain(self) -> None:
+        (self.build_dir / "CMakeCache.txt").write_text(
+            f"# This is the CMakeCache file.\nCMAKE_HOME_DIRECTORY:INTERNAL={self.build_dir}/../project\n"
+        )
+        self.assertEqual(cmake_source_dir(self.build_dir), self.build_dir.parent / "project")
+
+    def test_a_folder_without_a_cache_is_not_a_build_folder(self) -> None:
+        with self.assertRaises(RunError) as refused:
+            cmake_source_dir(self.build_dir)
+        self.assertEqual(str(refused.exception), f"{self.build_dir} is not a CMake build directory (no CMakeCache.txt)")
+
+    def test_a_cache_that_does_not_name_the_sources_is_named_itself(self) -> None:
+        (self.build_dir / "CMakeCache.txt").write_text("CMAKE_BUILD_TYPE:STRING=Debug\n")
+        with self.assertRaises(RunError) as refused:
+            cmake_source_dir(self.build_dir)
+        self.assertEqual(
+            str(refused.exception), f"{self.build_dir / 'CMakeCache.txt'} does not name a source directory"
+        )
 
 
 class ShortPathTest(unittest.TestCase):
@@ -386,6 +418,118 @@ class FindSitesTest(unittest.TestCase):
         self.assertIs(refused.exception.__cause__, cannot_parse)
 
 
+ASAN_MISSING = "fails in 2 translation unit(s), e.g. src/a.cpp"
+ADVICE = "rebuild with the flags from the README or pass --safety-nets=warn"
+
+
+class CheckSafetyNetsTest(unittest.TestCase):
+    """What a run does about each safety net the build lacks, by the level the net is set to."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.runner.config = Config()
+        self.runner.options = RunOptions()
+        self.failures: dict[SafetyNet, str] = {}
+        self.safety_net_failures = mock.Mock(side_effect=lambda commands: self.failures)
+        self.runner.safety_net_failures = self.safety_net_failures  # type: ignore[method-assign]
+
+    def check(self) -> None:
+        self.runner.check_safety_nets([mock.sentinel.command])
+
+    def others(self, *failing: SafetyNet) -> list[SafetyNet]:
+        return [net for net in SafetyNet if net not in failing]
+
+    def test_nets_that_all_hold_are_one_step_and_the_console_is_told(self) -> None:
+        self.check()
+        self.safety_net_failures.assert_called_once_with([mock.sentinel.command])
+        self.assertEqual(
+            self.console.mock_calls,
+            [
+                mock.call.safety_nets_checked([], list(SafetyNet)),
+                mock.call.step(
+                    "safety nets that hold for the whole build: asan, ubsan, stdlib_assertions, auto_var_init, "
+                    "ndebug, optimization, partial_coverage, unity_build, lto"
+                ),
+            ],
+        )
+
+    def test_a_missing_net_that_hides_bugs_ends_the_run_with_each_reason_and_the_way_out(self) -> None:
+        self.failures = {SafetyNet.UBSAN: "fails for the whole build", SafetyNet.ASAN: ASAN_MISSING}
+        with self.assertRaises(RunError) as refused:
+            self.check()
+        self.assertEqual(
+            str(refused.exception),
+            "\n".join(
+                [
+                    describe_safety_net(SafetyNet.ASAN, ASAN_MISSING),
+                    describe_safety_net(SafetyNet.UBSAN, "fails for the whole build"),
+                    ADVICE,
+                ]
+            ),
+        )
+        self.console.safety_nets_checked.assert_not_called()
+
+    def test_a_missing_net_that_only_costs_speed_is_a_warning_and_the_run_goes_on(self) -> None:
+        self.failures = {SafetyNet.LTO: "fails for the whole build"}
+        self.check()
+        relaxed = RelaxedSafetyNet(SafetyNet.LTO, Level.WARN, "fails for the whole build")
+        self.assertEqual(
+            self.console.mock_calls,
+            [
+                mock.call.warn(describe_safety_net(SafetyNet.LTO, "fails for the whole build")),
+                mock.call.safety_nets_checked([relaxed], self.others(SafetyNet.LTO)),
+                mock.call.step(
+                    "safety nets that hold for the whole build: asan, ubsan, stdlib_assertions, auto_var_init, "
+                    "ndebug, optimization, partial_coverage, unity_build"
+                ),
+            ],
+        )
+
+    def test_a_net_the_settings_ignore_is_only_a_note(self) -> None:
+        self.runner.config = Config(safety_nets={"asan": "ignore"})
+        self.failures = {SafetyNet.ASAN: ASAN_MISSING}
+        self.check()
+        self.console.note.assert_called_once_with("safety net asan is missing but ignored by configuration")
+        self.console.warn.assert_not_called()
+        self.console.safety_nets_checked.assert_called_once_with(
+            [RelaxedSafetyNet(SafetyNet.ASAN, Level.IGNORE, ASAN_MISSING)], self.others(SafetyNet.ASAN)
+        )
+
+    def test_the_level_on_the_command_line_is_the_level_of_every_net(self) -> None:
+        self.runner.options = RunOptions(safety_nets=Level.WARN)
+        self.failures = dict.fromkeys(SafetyNet, "fails for the whole build")
+        self.check()
+        self.assertEqual(self.console.warn.call_count, len(SafetyNet))
+        self.console.safety_nets_checked.assert_called_once_with(
+            [RelaxedSafetyNet(net, Level.WARN, "fails for the whole build") for net in SafetyNet], []
+        )
+        # No net holds, so there is none to list.
+        self.console.step.assert_not_called()
+
+
+class EngineOfTheRunTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.runner.options = RunOptions(engine=Engine.CPPCHECK)
+
+    def test_the_engine_that_was_asked_for_is_resolved_and_shown(self) -> None:
+        with mock.patch("mutant_strain.runner.resolve_engine", return_value=Engine.LEXER) as resolve_engine:
+            self.assertIs(self.runner.resolve_engine(), Engine.LEXER)
+        resolve_engine.assert_called_once_with(Engine.CPPCHECK)
+        self.console.step.assert_called_once_with("mutation engine: lexer")
+
+    def test_an_engine_that_is_missing_ends_the_run_with_the_way_around_it(self) -> None:
+        missing = EngineError("the cppcheck engine needs cppcheck on PATH")
+        with mock.patch("mutant_strain.runner.resolve_engine", side_effect=missing):
+            with self.assertRaises(RunError) as refused:
+                self.runner.resolve_engine()
+        self.assertEqual(str(refused.exception), "the cppcheck engine needs cppcheck on PATH, or pass --engine lexer")
+        self.assertIs(refused.exception.__cause__, missing)
+        self.console.step.assert_not_called()
+
+
 class PlanCoveredMutantsTest(unittest.TestCase):
     """What a per-mutant run says of its mutants before the first is built."""
 
@@ -520,6 +664,145 @@ class BaselineTestsTest(unittest.TestCase):
             self.console.test_started.call_args_list,
             [mock.call("first", 1, 3), mock.call("second", 2, 3), mock.call("third", 3, 3)],
         )
+
+
+class RunBaselineTest(unittest.TestCase):
+    """What the run says, records and decides of a test that is run without a mutant."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.coverage = self.runner.coverage = mock.Mock()
+        self.runner.build_dir = Path("build")
+        self.runner.options = RunOptions()
+        self.events = mock.Mock()
+
+    def baseline(self, result: RunResult) -> float | None:
+        with mock.patch("mutant_strain.runner.ctest.run_test", return_value=result) as self.run_test:
+            return self.runner.run_baseline("unit", self.events)
+
+    def test_a_test_that_passes_is_timed_and_the_run_says_what_it_waits_for_meanwhile(self) -> None:
+        self.assertEqual(self.baseline(RunResult(0, "", 4.5, False)), 4.5)
+        # The counts of an earlier test are gone before this one runs, or they would be read as its coverage.
+        self.assertEqual(
+            self.coverage.mock_calls + self.console.mock_calls,
+            [
+                mock.call.reset(),
+                mock.call.status("  running unit without mutation…"),
+                mock.call.step("baseline passed in 4.50s; mutants time out after 14s"),
+            ],
+        )
+        self.run_test.assert_called_once_with(Path("build"), "unit", 600.0)
+        self.events.emit.assert_called_once_with("baseline", test="unit", duration=4.5, problem=None)
+
+    def test_a_test_that_fails_by_itself_is_left_out_with_a_warning(self) -> None:
+        self.assertIsNone(self.baseline(RunResult(8, "", 0.5, False)))
+        self.console.warn.assert_called_once_with("test unit fails without mutation; excluding it")
+        self.console.step.assert_not_called()
+        self.events.emit.assert_called_once_with(
+            "baseline", test="unit", duration=0.5, problem="fails without mutation"
+        )
+
+    def test_with_strict_a_test_that_fails_by_itself_ends_the_run(self) -> None:
+        self.runner.options = RunOptions(strict=True)
+        with self.assertRaises(RunError) as raised:
+            self.baseline(RunResult(8, "", 0.5, False))
+        self.assertEqual(
+            str(raised.exception), "test unit fails without mutation; excluded tests are fatal with --strict"
+        )
+        self.console.warn.assert_not_called()
+
+
+class RunTest(unittest.TestCase):
+    """The order of a whole run, and what it passes from one step to the next, with a stand-in for each step."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.runner.out = io.StringIO()
+        self.runner.build_dir = Path("build")
+        self.runner.results = [mock.sentinel.result]
+        self.options(include="unit", exclude="slow")
+        self.prepare = self.runner.prepare = mock.Mock()  # type: ignore[method-assign]
+        self.run_strategy = self.runner.run_strategy = mock.Mock()  # type: ignore[method-assign]
+        self.require_mutants = self.runner.require_mutants = mock.Mock()  # type: ignore[method-assign]
+        self.report = self.runner.report = mock.Mock(return_value=0.5)  # type: ignore[method-assign]
+        self.tests = ["unit_a", "unit_b"]
+
+    def options(self, **options: object) -> None:
+        self.runner.options = RunOptions(report_dir=Path("reports"), **options)  # type: ignore[arg-type]
+
+    def run_it(self) -> int:
+        with (
+            mock.patch("mutant_strain.runner.time.monotonic", return_value=100.0),
+            mock.patch("mutant_strain.runner.ctest.list_tests", return_value=self.tests) as self.list_tests,
+            mock.patch("mutant_strain.runner.combine", return_value=mock.sentinel.combined) as self.combine,
+            mock.patch("mutant_strain.runner.EventLog") as self.event_log,
+        ):
+            self.events = self.event_log.return_value.__enter__.return_value
+            self.events.previous_results.return_value = {"a": 1, "b": 2, "c": 3}
+            return self.runner.run()
+
+    def test_the_selected_tests_are_run_and_what_they_found_is_reported(self) -> None:
+        self.assertEqual(self.run_it(), 0)
+        self.prepare.assert_called_once_with()
+        self.list_tests.assert_called_once_with(Path("build"), "unit", "slow")
+        self.run_strategy.assert_called_once_with(["unit_a", "unit_b"], self.events)
+        self.combine.assert_called_once_with([mock.sentinel.result])
+        self.require_mutants.assert_called_once_with(mock.sentinel.combined)
+        self.report.assert_called_once_with(mock.sentinel.combined, self.events, "finished", 100.0)
+        self.assertEqual(
+            self.console.mock_calls, [mock.call.step("selected 2 tests: unit_a, unit_b"), mock.call.run_finished()]
+        )
+
+    def test_the_events_go_to_a_file_in_the_report_folder_and_nowhere_else(self) -> None:
+        self.run_it()
+        self.event_log.assert_called_once_with(Path("reports/events.jsonl"), None, False)
+
+    def test_with_the_json_ui_the_events_are_also_what_the_run_prints(self) -> None:
+        self.options(ui=UiMode.JSON)
+        self.run_it()
+        self.event_log.assert_called_once_with(Path("reports/events.jsonl"), self.runner.out, False)
+
+    def test_a_resumed_run_keeps_the_events_and_says_how_many_results_it_reuses(self) -> None:
+        self.options(resume=True)
+        self.run_it()
+        self.event_log.assert_called_once_with(Path("reports/events.jsonl"), None, True)
+        self.assertEqual(
+            self.console.step.call_args_list,
+            [mock.call("selected 2 tests: unit_a, unit_b"), mock.call("resuming: 3 earlier results reused")],
+        )
+
+    def test_no_test_selected_ends_the_run_before_anything_is_written(self) -> None:
+        self.tests = []
+        with self.assertRaises(RunError) as raised:
+            self.run_it()
+        self.assertEqual(str(raised.exception), "no tests selected")
+        self.event_log.assert_not_called()
+        self.console.step.assert_not_called()
+
+    def test_an_interrupted_run_reports_what_it_has_and_stays_interrupted(self) -> None:
+        self.run_strategy.side_effect = KeyboardInterrupt
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_it()
+        self.combine.assert_called_once_with([mock.sentinel.result])
+        self.report.assert_called_once_with(mock.sentinel.combined, self.events, "interrupted", 100.0)
+        self.require_mutants.assert_not_called()
+        self.console.run_finished.assert_not_called()
+
+    def test_the_exit_status_is_1_only_for_a_score_below_the_threshold(self) -> None:
+        for score, threshold, expected in (
+            (0.5, None, 0),
+            (None, 80.0, 0),
+            (0.5, 50.0, 0),
+            (0.5, 40.0, 0),
+            (0.5, 50.2, 1),
+            (0.0, 0.5, 1),
+        ):
+            with self.subTest(score=score, threshold=threshold):
+                self.options(threshold=threshold)
+                self.report.return_value = score
+                self.assertEqual(self.run_it(), expected)
 
 
 class BuildRunsCodeTest(unittest.TestCase):
@@ -843,6 +1126,108 @@ class NewRunnerTest(unittest.TestCase):
         self.assertIsNone(self.runner.database.command_for(Path("/project/src/a.cpp")))
 
 
+class CheckTest(unittest.TestCase):
+    """The checks a run makes before it builds anything: their order, what they keep, and what a failure says."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.runner.source_dir = Path("/project")
+        self.runner.build_dir = Path("/build")
+        self.runner.checked = False
+        self.journal = self.runner.journal = mock.Mock()
+        self.journal.recover.return_value = []
+        self.steps = mock.Mock()
+        for step in ("show_banner", "check_prerequisites", "check_safety_nets", "check_generator", "check_jobs"):
+            setattr(self.runner, step, getattr(self.steps, step))
+        self.commands = [mock.sentinel.first_command, mock.sentinel.second_command]
+        self.runner.project_commands = lambda: self.commands  # type: ignore[method-assign]
+        self.runner.describe_config = lambda: "no settings file; using defaults"  # type: ignore[method-assign]
+        self.runner.resolve_engine = lambda: Engine.LEXER  # type: ignore[method-assign]
+        self.unusable: tuple[str, str] | None = None
+        self.clean = True
+
+    def check(self) -> None:
+        with (
+            mock.patch(
+                "mutant_strain.runner.git.unusable", side_effect=lambda root: self.unusable
+            ) as self.git_unusable,
+            mock.patch("mutant_strain.runner.git.is_clean", side_effect=lambda root: self.clean) as self.is_clean,
+            mock.patch("mutant_strain.runner.load_config", return_value=mock.sentinel.config) as self.load_config,
+            mock.patch(
+                "mutant_strain.runner.CompilationDatabase.load", return_value=mock.sentinel.database
+            ) as self.load_database,
+        ):
+            self.runner.check()
+
+    def test_a_project_that_is_ready_is_checked_step_by_step_and_then_counts_as_checked(self) -> None:
+        self.check()
+        self.assertEqual(
+            self.console.mock_calls,
+            [
+                mock.call.heading("Preparing"),
+                mock.call.step("working tree is clean"),
+                mock.call.step("no settings file; using defaults"),
+                mock.call.step("compilation database: 2 project translation units"),
+            ],
+        )
+        self.assertEqual(
+            self.steps.mock_calls,
+            [
+                mock.call.show_banner(),
+                mock.call.check_prerequisites(self.commands),
+                mock.call.check_safety_nets(self.commands),
+                mock.call.check_generator(),
+                mock.call.check_jobs(),
+            ],
+        )
+        self.assertIs(self.runner.engine, Engine.LEXER)
+        self.assertIs(self.runner.checked, True)
+
+    def test_the_settings_are_read_from_the_sources_and_the_commands_from_the_build_folder(self) -> None:
+        self.check()
+        self.git_unusable.assert_called_once_with(Path("/project"))
+        self.is_clean.assert_called_once_with(Path("/project"))
+        self.load_config.assert_called_once_with(Path("/project"))
+        self.assertIs(self.runner.config, mock.sentinel.config)
+        self.load_database.assert_called_once_with(Path("/build"))
+        self.assertIs(self.runner.database, mock.sentinel.database)
+
+    def test_each_file_an_interrupted_run_left_mutated_is_restored_with_a_warning(self) -> None:
+        self.journal.recover.return_value = [Path("src/a.cpp"), Path("src/b.cpp")]
+        self.check()
+        self.assertEqual(
+            self.console.warn.call_args_list,
+            [
+                mock.call("restored src/a.cpp from an interrupted run"),
+                mock.call("restored src/b.cpp from an interrupted run"),
+            ],
+        )
+
+    def test_sources_that_git_cannot_vouch_for_end_the_run_with_the_command_that_puts_it_right(self) -> None:
+        self.unusable = ("/project is not a git repository", "git init")
+        with self.assertRaises(RunError) as refused:
+            self.check()
+        self.assertEqual(
+            str(refused.exception),
+            "/project is not a git repository; mutant_strain checks with git that the working tree is clean before "
+            "it edits source files. Run `git init` there first",
+        )
+        self.is_clean.assert_not_called()
+        self.assertIs(self.runner.checked, False)
+
+    def test_changes_that_are_not_committed_end_the_run_before_it_reads_anything(self) -> None:
+        self.clean = False
+        with self.assertRaises(RunError) as refused:
+            self.check()
+        self.assertEqual(
+            str(refused.exception),
+            "mutant_strain needs a clean working tree: commit or stash the changes in /project",
+        )
+        self.load_config.assert_not_called()
+        self.assertIs(self.runner.checked, False)
+
+
 class PrepareTest(unittest.TestCase):
     """What a run does before its first test: the checks, unless they were made, and the unmutated build."""
 
@@ -980,6 +1365,34 @@ class RunnerBuildTest(unittest.TestCase):
             runner.build_dir, ["sample_tests", "other_tests"], runner.keep_build_output, 3, environ
         )
         runner.build_clock.build_finished.assert_called_once_with()
+
+
+class BuildOrFailTest(unittest.TestCase):
+    """A build the run cannot go on without: what it shows while it waits, and how it ends."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.console = self.runner.console = mock.Mock()
+        self.build = self.runner.build = mock.Mock(return_value=True)  # type: ignore[method-assign]
+
+    def build_or_fail(self) -> None:
+        with mock.patch("mutant_strain.runner.time.monotonic", side_effect=[100.0, 102.5]):
+            self.runner.build_or_fail("building the tests", "tests built", "the tests do not build")
+
+    def test_a_build_that_succeeds_is_a_step_with_the_time_it_took(self) -> None:
+        self.build_or_fail()
+        self.build.assert_called_once_with()
+        self.assertEqual(
+            self.console.mock_calls,
+            [mock.call.status("  building the tests…"), mock.call.step("tests built (2.5s)")],
+        )
+
+    def test_a_build_that_fails_ends_the_run_with_the_reason(self) -> None:
+        self.build.return_value = False
+        with self.assertRaises(RunError) as raised:
+            self.build_or_fail()
+        self.assertEqual(str(raised.exception), "the tests do not build")
+        self.console.step.assert_not_called()
 
 
 class BuildFailureTest(unittest.TestCase):

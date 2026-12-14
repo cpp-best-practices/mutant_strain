@@ -1,8 +1,10 @@
+import subprocess
 import unittest
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest import mock
 
-from mutant_strain import cppcheck_engine, mutators, tree_sitter_engine
+from mutant_strain import NAME, cppcheck_engine, mutators, tree_sitter_engine
 from mutant_strain.mutators import Engine, apply_mutant, generate_mutants, operator_sites, resolve_engine
 from mutant_strain.operator_sites import EngineError, OperatorSite
 
@@ -194,6 +196,60 @@ class CppcheckParseFailureTest(unittest.TestCase):
 
     def test_findings_alone_are_not_failures(self) -> None:
         self.assertEqual(cppcheck_engine.parse_failures(CPPCHECK_STDERR.splitlines(keepends=True)[0]), [])
+
+
+class CppcheckRunTest(unittest.TestCase):
+    """How cppcheck is run and what is made of its answer, with a stand-in for the program."""
+
+    def run_dump(self, dump: bytes | None, stderr: str = "", exit_code: int = 0, source: str = "int a;\n") -> str:
+        """What `run_dump` returns when cppcheck writes `dump` (None: nothing) beside the source and says `stderr`."""
+
+        def stand_in(command: list[str], **options: object) -> subprocess.CompletedProcess[str]:
+            self.command, self.options = command, options
+            self.path = Path(command[-1])
+            self.written = self.path.read_bytes()
+            if dump is not None:
+                self.path.with_name(self.path.name + ".dump").write_bytes(dump)
+            return subprocess.CompletedProcess(command, exit_code, "", stderr)
+
+        with mock.patch("mutant_strain.cppcheck_engine.subprocess.run", side_effect=stand_in):
+            return cppcheck_engine.run_dump(source)
+
+    def test_the_source_is_analysed_alone_in_a_scratch_folder_that_is_removed(self) -> None:
+        self.assertEqual(self.run_dump(b"<dumps/>"), "<dumps/>")
+        self.assertEqual(self.path.name, "source.cpp")
+        self.assertTrue(self.path.parent.name.startswith(f"{NAME}-cppcheck-"), self.path)
+        self.assertFalse(self.path.parent.exists())
+        self.assertEqual(
+            self.command,
+            ["cppcheck", "--dump", "--quiet", "--language=c++", "--template={line}\t{id}\t{message}", str(self.path)],
+        )
+        self.assertEqual(self.options, {"capture_output": True, "text": True, "check": False})
+
+    def test_bytes_that_are_not_text_reach_cppcheck_and_come_back_as_they_were(self) -> None:
+        # A source in another encoding is read with its odd bytes kept, and must be written and read the same way.
+        source = b"int a; // caf\xe9\n".decode("utf-8", "surrogateescape")
+        self.assertEqual(self.run_dump(b"<dumps>caf\xe9</dumps>", source=source), "<dumps>caf\udce9</dumps>")
+        self.assertEqual(self.written, b"int a; // caf\xe9\n")
+
+    def test_a_cppcheck_that_cannot_be_started_is_an_error_of_the_engine(self) -> None:
+        with mock.patch("mutant_strain.cppcheck_engine.subprocess.run", side_effect=OSError("no such file")):
+            with self.assertRaises(EngineError) as raised:
+                cppcheck_engine.run_dump("int a;\n")
+        self.assertEqual(str(raised.exception), "the cppcheck engine needs cppcheck on PATH: no such file")
+
+    def test_no_dump_is_an_error_with_the_exit_code_and_what_cppcheck_said(self) -> None:
+        with self.assertRaises(EngineError) as raised:
+            self.run_dump(None, stderr="  cannot open the file\n", exit_code=2)
+        self.assertEqual(str(raised.exception), "cppcheck wrote no dump (exit code 2): cannot open the file")
+
+    def test_a_configuration_that_cppcheck_gave_up_on_is_an_error_with_its_first_reason(self) -> None:
+        with self.assertRaises(EngineError) as raised:
+            self.run_dump(b"<dumps/>", stderr=CPPCHECK_STDERR)
+        self.assertEqual(str(raised.exception), "cppcheck cannot parse it, line 528: syntax error [syntaxError]")
+
+    def test_findings_that_are_not_parse_failures_leave_the_dump_usable(self) -> None:
+        self.assertEqual(self.run_dump(b"<dumps/>", stderr=CPPCHECK_STDERR.splitlines(keepends=True)[0]), "<dumps/>")
 
 
 class ResolveEngineTest(unittest.TestCase):
