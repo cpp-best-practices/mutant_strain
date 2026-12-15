@@ -29,6 +29,10 @@ REPLACEMENTS: dict[str, tuple[str, tuple[str, ...]]] = {
     "^=": ("bsr", ("&=",)),
     "<<=": ("bsr", (">>=",)),
     ">>=": ("bsr", ("<<=",)),
+    "++": ("uor", ("--",)),
+    "--": ("uor", ("++",)),
 }
+# The operators with one operand, which stands before them or after them. Every other one has two.
+STEPS = frozenset({"++", "--"})
 # The classes, in the order of the table.
 OPERATOR_CLASSES = tuple(dict.fromkeys(operator_class for operator_class, _ in REPLACEMENTS.values()))

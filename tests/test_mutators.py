@@ -80,6 +80,15 @@ class GenerateMutantsTest(unittest.TestCase):
             ],
         )
 
+    def test_increment_and_decrement_replacement(self) -> None:
+        self.assertEqual(
+            summary("++a; b--; c = d++ + --e;"),
+            [("uor", "++", "--"), ("uor", "--", "++"), ("uor", "++", "--"), ("aor", "+", "-"), ("uor", "--", "++")],
+        )
+
+    def test_an_increment_that_a_class_declares_or_that_is_called_by_its_name_is_not_mutated(self) -> None:
+        self.assertEqual(summary("T& operator++(); T operator--(int) { return *this; } it.operator++();"), [])
+
     def test_unary_operators_are_not_mutated(self) -> None:
         self.assertEqual(summary("return -x; y = *p; z = (-1);"), [])
 
@@ -94,7 +103,10 @@ class GenerateMutantsTest(unittest.TestCase):
         self.assertEqual(summary(source), [])
 
     def test_comparison_that_looks_like_a_template_start_is_mutated(self) -> None:
-        self.assertEqual(summary("for (i = 0; i < n; ++i) {}"), [("ror", "<", "<="), ("ror", "<", ">=")])
+        self.assertEqual(summary("for (i = 0; i < n; i += 2) {}")[:2], [("ror", "<", "<="), ("ror", "<", ">=")])
+
+    def test_the_step_of_a_loop_is_mutated_like_any_other(self) -> None:
+        self.assertEqual(summary("for (i = 0; n; ++i) {} while (n--) {}"), [("uor", "++", "--"), ("uor", "--", "++")])
 
     def test_comparison_with_call_is_mutated(self) -> None:
         self.assertEqual(len(summary("if (i < v.size()) {}")), 2)

@@ -1,4 +1,4 @@
-"""The `tree-sitter` engine: operators of the binary and assignment expressions in a C++ parse tree.
+"""The `tree-sitter` engine: operators of the binary, assignment and update expressions in a C++ parse tree.
 
 C++ cannot be parsed without knowing which names are types and which are templates, and the parser does not know.
 Where its tree shows that it guessed, the lexer engine is asked as well, which reads the same tokens by their layout:
@@ -27,7 +27,7 @@ MODULES = ("tree_sitter", "tree_sitter_cpp")
 MISSING = (
     f'the tree-sitter engine needs the tree-sitter and tree-sitter-cpp packages: pip install "{NAME}[tree-sitter]"'
 )
-OPERATOR_EXPRESSIONS = frozenset({"binary_expression", "assignment_expression"})
+OPERATOR_EXPRESSIONS = frozenset({"binary_expression", "assignment_expression", "update_expression"})
 # What the operators the lexer engine reads start with, as the bytes of a token.
 OPERATOR_STARTS = frozenset(operator[:1].encode() for operator in REPLACEMENTS)
 # The condition of `#if X > 1` parses as an expression, but the preprocessor evaluates it, not the compiled code.
@@ -102,7 +102,9 @@ class _Reading:
             self.operators.append(operator)
             # An expression that holds what the parser could not place may be no expression: the parameters of a
             # constructor are operands with an error in them when its class reads as a function.
-            if in_bit_field or node.has_error or _ends_with_logical_arguments(operator.prev_sibling):
+            # Nothing stands before the `++` of `++count`.
+            before = operator.prev_sibling
+            if in_bit_field or node.has_error or (before is not None and _ends_with_logical_arguments(before)):
                 self.doubted.add(operator.start_byte)
         if node.type == "ERROR":
             self.unplaced += [

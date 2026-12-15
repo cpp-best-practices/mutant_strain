@@ -10,6 +10,8 @@ def summary(source: str) -> list[tuple[str, str, str]]:
 AND = ("lcr", "&&", "||")
 OR = ("lcr", "||", "&&")
 PRODUCT = ("aor", "*", "/")
+INCREMENT = ("uor", "++", "--")
+DECREMENT = ("uor", "--", "++")
 GREATER = [("ror", ">", ">="), ("ror", ">", "<=")]
 LESS = [("ror", "<", "<="), ("ror", "<", ">=")]
 
@@ -47,8 +49,30 @@ class OperandTest(unittest.TestCase):
             "u && [&] { return v; }(), w * &x); }"
         )
         self.assertEqual(
-            summary(source), [PRODUCT, PRODUCT, AND, AND, PRODUCT, PRODUCT, PRODUCT, PRODUCT, AND, AND, PRODUCT]
+            summary(source),
+            [PRODUCT, PRODUCT, AND, AND, PRODUCT, PRODUCT, PRODUCT, INCREMENT, PRODUCT, DECREMENT, AND, AND, PRODUCT],
         )
+
+    def test_an_increment_after_its_operand_ends_a_left_operand(self) -> None:
+        source = "void f() { g(a++ * b, c-- * d, e[0]++ * h, (i)-- * j); }"
+        self.assertEqual(
+            summary(source), [INCREMENT, PRODUCT, DECREMENT, PRODUCT, INCREMENT, PRODUCT, DECREMENT, PRODUCT]
+        )
+
+    def test_an_increment_before_its_operand_ends_no_left_operand(self) -> None:
+        # After `++` comes its operand, so the `*` is the unary one of `*p`: `g(++ *p)`.
+        self.assertEqual(summary("void f() { g(++ *p, a, -- *q); ++ *r; }"), [INCREMENT, DECREMENT, INCREMENT])
+
+    def test_an_increment_after_the_operand_that_the_source_starts_with_ends_a_left_operand(self) -> None:
+        self.assertEqual(summary("a++ * b"), [INCREMENT, PRODUCT])
+
+    def test_an_increment_that_the_source_starts_with_ends_no_left_operand(self) -> None:
+        self.assertEqual(summary("++ *p"), [INCREMENT])
+
+    def test_an_increment_that_starts_the_statement_after_a_condition_is_mutated(self) -> None:
+        # There a `*` is the unary one of `*out = 1`, and no product; a `++` is itself wherever it stands.
+        source = "void f() { if (a) ++b; while (c) --d; for (;;) ++e; if (g) *h = 1; }"
+        self.assertEqual(summary(source), [INCREMENT, DECREMENT, INCREMENT])
 
     def test_a_literal_or_what_a_subscript_ends_is_a_left_operand(self) -> None:
         self.assertEqual(summary("int f() { g(2 * a, b[0] * c, 'd' * e); }"), [PRODUCT, PRODUCT, PRODUCT])

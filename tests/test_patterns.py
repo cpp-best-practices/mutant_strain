@@ -103,6 +103,11 @@ class PatternsTest(unittest.TestCase):
             "there are results",
         )
 
+    def test_a_survivor_that_changes_an_increment_is_of_the_arithmetic_pattern(self) -> None:
+        combined = [entry("+", "-", "aor", offset=1), entry("++", "--", "uor", offset=2)]
+        [pattern] = find_patterns(combined)
+        self.assertEqual((pattern.family.kind, len(pattern.mutant_ids)), ("arithmetic", 2))
+
     def two_survivors_of_one_function(self) -> list[CombinedResult]:
         return [
             entry("&&", "||", "lcr", offset=1),

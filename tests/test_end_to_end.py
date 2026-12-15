@@ -169,6 +169,20 @@ unsigned pack(unsigned high, unsigned low)
   return word;
 }
 """
+# A loop that counts: one operator of the class `uor` in the step of the loop and one in its body. The index has no
+# sign, so stepping it down from 0 ends the loop after one round and is no undefined behaviour.
+COUNTED_BITS = """
+int count_set(unsigned bits)
+{
+  int count = 0;
+  for (unsigned index = 0; index < 8u; ++index) {
+    if ((bits >> index) & 1u) {
+      count++;
+    }
+  }
+  return count;
+}
+"""
 # What a test program keeps beside its sources: code that checks, which no target lists as a source.
 CHECKS_HEADER = """#ifndef CHECKS_HPP
 #define CHECKS_HPP
@@ -831,6 +845,25 @@ class EndToEndTest(unittest.TestCase):
         states = self.mutant_states()
         self.assertEqual({operator for _, operator, _, _ in states}, {"ror", "bsr"})
         self.assertEqual(states[-1], (26, "bsr", "&=", "killed"))
+
+    def count_bits(self, check: str) -> tuple[list[tuple[int, str, str, str]], str]:
+        """The states of the `uor` mutants of a run on a function that counts bits, with the `check` of its test."""
+        self.add_a_function(COUNTED_BITS, "int count_set(unsigned bits);", check)
+        exit_code, stdout, stderr = self.run_sample_tests("lexer")
+        self.assertEqual(exit_code, 0, stdout + stderr)
+        return [state for state in self.mutant_states() if state[1] == "uor"], stdout
+
+    def test_increments_and_decrements_are_mutated(self) -> None:
+        # Two of the eight bits are set: a loop that ends after one round counts one of them.
+        states, _ = self.count_bits("count_set(0x05u) == 2")
+
+        self.assertEqual(states, [(25, "uor", "--", "killed"), (27, "uor", "--", "killed")])
+
+    def test_an_increment_that_survives_asks_for_the_value_it_updates(self) -> None:
+        states, stdout = self.count_bits("count_set(0x05u) != 0")
+
+        self.assertEqual(states, [(25, "uor", "--", "survived"), (27, "uor", "--", "survived")])
+        self.assertRegex(stdout, r"src/sample\.cpp:27 `\+\+` → `--` survived[^:\n]*: assert the updated value\n")
 
     def test_the_mutants_in_an_assertion_are_tested_and_reported_apart(self) -> None:
         self.use_an_assertion()

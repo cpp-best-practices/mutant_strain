@@ -288,7 +288,7 @@ class ConditionTest(unittest.TestCase):
 
     def test_the_statement_after_a_condition_starts_with_no_binary_operator(self) -> None:
         source = "void f() { if (ok) *out = 1; while (more) *p++ = 0; for (;;) *q = 2; switch (x) *r = 3; }"
-        self.assertEqual(operators(source), [])
+        self.assertEqual(operators(source), ["++"])
 
     def test_a_product_of_what_parentheses_hold_is_an_expression(self) -> None:
         self.assertEqual(operators("void f() { x = (a + b) * c; y = g(a) * b; }"), ["+", "*", "*"])

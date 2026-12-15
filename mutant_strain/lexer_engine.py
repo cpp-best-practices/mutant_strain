@@ -1,4 +1,5 @@
-"""The `lexer` engine: the operators that stand between two operands, found from the tokens alone.
+"""The `lexer` engine: the operators that stand between two operands, and each `++` and `--`, found from the
+tokens alone.
 
 It needs nothing installed and reads any source. It has no parse tree, so it tells an operator from a template
 bracket or a declarator by the tokens around it, and by where it stands (`declarations`).
@@ -9,7 +10,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from .declarations import declarator_indices
 from .lexer import Token, TokenKind, branch_points, compiled, is_name, is_operator, nesting_change, tokenize
 from .operator_sites import OperatorSite
-from .replacements import REPLACEMENTS
+from .replacements import REPLACEMENTS, STEPS
 
 BINARY_ONLY = frozenset({"+", "-", "*", "/", "%", "&"})
 # How many template argument lists each bracket opens, or with a minus closes.
@@ -68,7 +69,12 @@ def _is_operand_end(token: Token) -> bool:
 
 
 def _ends_an_operand(tokens: Sequence[Token], index: int) -> bool:
-    """Whether a binary operator can follow `tokens[index]`; after a cast to a pointer, `(T *)`, comes its operand."""
+    """Whether a binary operator can follow `tokens[index]`; after a cast to a pointer, `(T *)`, comes its operand.
+
+    A `++` or `--` ends an operand when it follows one, as in `count++ + step`.
+    """
+    if is_operator(tokens, index, *STEPS):
+        return index > 0 and _ends_an_operand(tokens, index - 1)
     is_pointer_cast = is_operator(tokens, index, ")") and is_operator(tokens, index - 1, "*")
     return _is_operand_end(tokens[index]) and not is_pointer_cast
 
@@ -133,10 +139,20 @@ def _mutable_tokens(tokens: Sequence[Token], branches: Mapping[int, Sequence[str
     template_brackets = frozenset(template_bracket_indices(tokens))
     not_operators = template_brackets | declarator_indices(tokens, template_brackets, branches)
     for index, token in enumerate(tokens):
-        if token.kind is not TokenKind.OPERATOR or token.text not in REPLACEMENTS or index in not_operators:
+        if token.kind is not TokenKind.OPERATOR or token.text not in REPLACEMENTS:
             continue
-        if _has_operands(tokens, index):
+        # A `++` is no bracket and no declarator, wherever it stands.
+        if token.text in STEPS:
+            is_a_site = _is_a_step(tokens, index)
+        else:
+            is_a_site = index not in not_operators and _has_operands(tokens, index)
+        if is_a_site:
             yield token
+
+
+def _is_a_step(tokens: Sequence[Token], index: int) -> bool:
+    """Whether the `++` or `--` in `tokens[index]` changes a value: after `operator` it is the name of a function."""
+    return not is_name(tokens, index - 1, "operator")
 
 
 def _has_operands(tokens: Sequence[Token], index: int) -> bool:
