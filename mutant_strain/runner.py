@@ -299,11 +299,17 @@ def batches(
         yield batch
 
 
-def survivor_kind(coverage: FileCoverage, line: int) -> SurvivorKind | None:
+def survivor_kind(coverage: FileCoverage, line: int, decisions: int) -> SurvivorKind | None:
+    """What a survivor on `line` needs: another test input or a stronger assertion. None without branches to go by.
+
+    A branch that no test takes calls for another input when it is one of the code. A sanitizer checks with branches
+    too, and no test that passes takes the side of a check that fails. So the line needs another input only while
+    fewer of its branches ran both ways than the code has `decisions` there: the other branches are checks.
+    """
     line_coverage = coverage.lines.get(line)
     if line_coverage is None or line_coverage.branches == 0:
         return None
-    if line_coverage.branches_taken < line_coverage.branches:
+    if line_coverage.branches_taken < line_coverage.branches and line_coverage.both_ways < decisions:
         return SurvivorKind.NOT_REACHED
     return SurvivorKind.NOT_DETECTED
 
@@ -849,15 +855,18 @@ class Runner:
             None,
         )
 
-    def run_mutated(self, test: str, timeout: float, coverage: FileCoverage, line: int, label: str) -> Outcome:
+    def run_mutated(self, test: str, timeout: float, planned: PlannedMutant, label: str) -> Outcome:
         self.console.status(f"{label}  running {test}…")
         self.mutant_tests_run += 1  # pragma: no mutate: a mutant has one test here, so setting counts the same
-        return self.classify(ctest.run_test(self.build_dir, test, timeout), coverage, line)
+        return self.classify(ctest.run_test(self.build_dir, test, timeout), planned.source.coverage, planned)
 
     @staticmethod
-    def classify(run: ctest.RunResult, coverage: FileCoverage, line: int) -> Outcome:
+    def classify(run: ctest.RunResult, coverage: FileCoverage, planned: PlannedMutant) -> Outcome:
+        """What `run`, of a test with `coverage` of the source, says of the mutant of `planned`."""
         state = classify_run(run)
-        survivor = survivor_kind(coverage, line) if state is MutantState.SURVIVED else None
+        line = planned.mutant.line
+        decisions = planned.suppressed.decisions_on(line)
+        survivor = survivor_kind(coverage, line, decisions) if state is MutantState.SURVIVED else None
         return Outcome(
             state, survivor, f"{run.duration:.2f}s" if survivor is None else f"{run.duration:.2f}s, {survivor}"
         )
@@ -870,7 +879,7 @@ class Runner:
             problem = self.build_mutant(planned, self.targets_for([test]), label)
             if problem is not None:
                 return problem
-            return self.run_mutated(test, timeout, planned.source.coverage, planned.mutant.line, label)
+            return self.run_mutated(test, timeout, planned, label)
 
     def run_baseline(self, test: str, events: EventLog) -> float | None:
         """How long `test` takes without a mutant, or None when it is excluded."""
@@ -1227,13 +1236,12 @@ class Runner:
         self, planned: PlannedMutant, tests: Sequence[CoveringTest], label: str
     ) -> list[tuple[CoveringTest, Outcome]]:
         """Runs `tests` on the built mutant, `--jobs` at a time, until a batch detects it."""
-        line = planned.mutant.line
         outcomes: list[tuple[CoveringTest, Outcome]] = []
         for batch in batches(tests, self.options.jobs, self.scheduling):
             self.console.status(f"{label}  running {', '.join(test.name for test in batch)}…")
             runs = self.run_batch(batch)
             self.mutant_tests_run += len(batch)
-            outcomes += [(test, self.classify(run, test.source.coverage, line)) for test, run in zip(batch, runs)]
+            outcomes += [(test, self.classify(run, test.source.coverage, planned)) for test, run in zip(batch, runs)]
             if any(outcome.state in DETECTED_STATES for _, outcome in outcomes):
                 break
         return outcomes

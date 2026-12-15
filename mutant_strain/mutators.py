@@ -1,11 +1,12 @@
 """Mutant generation: an engine finds the operators, the replacement table turns each one into mutants."""
 
+import bisect
 import enum
 import fnmatch
 import hashlib
 import re
-from collections.abc import Collection, Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 
 from . import cppcheck_engine, lexer_engine, tree_sitter_engine
 from .lexer import Token, TokenKind, closing_bracket, compiled, is_operator, nesting_change, tokenize
@@ -166,9 +167,13 @@ def _arid_range(tokens: Sequence[Token], start: int, last: int, source_length: i
     return None if end == last else (tokens[start].offset, tokens[end].offset + 1)
 
 
+# The words that a compiler turns into a branch of the code.
+DECISIONS = frozenset({"if", "while", "for", "switch", "?", "&&", "||"})
+
+
 @dataclass(frozen=True, slots=True)
 class Suppressions:
-    """Where one source's mutants are suppressed, and where they lie in an assertion."""
+    """Where one source's mutants are suppressed, where they lie in an assertion, and the decisions of its lines."""
 
     # The lines that carry a `// mutate-off` comment.
     lines: frozenset[int] = frozenset()
@@ -176,6 +181,8 @@ class Suppressions:
     calls: tuple[tuple[int, int], ...] = ()
     # The calls of assertion macros, as offsets like those of `calls`, each with the name that is called.
     assertions: tuple[tuple[int, int, str], ...] = ()
+    # How many decisions each line holds that holds one: see `_decisions`.
+    decisions: Mapping[int, int] = field(default_factory=dict)
 
     def reason(self, mutant: Mutant) -> str | None:
         """Why `mutant` is suppressed, or None when it is not."""
@@ -189,6 +196,10 @@ class Suppressions:
         """The assertion macro whose call `mutant` lies in, or None when it lies in none."""
         return next((name for start, end, name in self.assertions if start <= mutant.offset < end), None)
 
+    def decisions_on(self, line: int) -> int:
+        """How many decisions `line` holds."""
+        return self.decisions.get(line, 0)
+
 
 def _calls(code: Sequence[Token], source_length: int, patterns: Sequence[str]) -> Iterator[tuple[int, int, str]]:
     """The calls in `code` of the names that match one of `patterns`: where each starts and ends, and its name."""
@@ -197,6 +208,28 @@ def _calls(code: Sequence[Token], source_length: int, patterns: Sequence[str]) -
             found = _arid_range(code, start, last, source_length)
             if found is not None:
                 yield (*found, name)
+
+
+def _decisions(code: Sequence[Token], assertions: Sequence[tuple[int, int, str]]) -> dict[int, int]:
+    """How many decisions each line of `code` holds: what a compiler turns into a branch that tests can take both ways.
+
+    Those are the words of `DECISIONS` and the calls of `assertions`, which come in the order of the source. A
+    compiler gives all the code of the call of a macro the line of its name, so a decision inside the call of an
+    assertion counts for the line where the call starts.
+    """
+    starts = [start for start, _, _ in assertions]
+    lines: dict[int, int] = {}
+    counted: dict[int, int] = {}
+    for token in code:
+        call = bisect.bisect_right(starts, token.offset) - 1
+        inside = call >= 0 and token.offset < assertions[call][1]
+        if inside and token.offset == starts[call]:
+            lines[call] = token.line
+        elif token.text not in DECISIONS:
+            continue
+        line = lines[call] if inside else token.line
+        counted[line] = counted.get(line, 0) + 1
+    return counted
 
 
 def suppressions(source: str, arid: Sequence[str], assertions: Sequence[str] = ()) -> Suppressions:
@@ -209,4 +242,5 @@ def suppressions(source: str, arid: Sequence[str], assertions: Sequence[str] = (
     lines = frozenset(token.line for token in tokens if token.kind is TokenKind.COMMENT and MUTATE_OFF in token.text)
     code = compiled(tokens)
     arid_calls = tuple((start, end) for start, end, _ in _calls(code, len(source), arid))
-    return Suppressions(lines, arid_calls, tuple(_calls(code, len(source), assertions)))
+    asserted = tuple(_calls(code, len(source), assertions))
+    return Suppressions(lines, arid_calls, asserted, _decisions(code, asserted))

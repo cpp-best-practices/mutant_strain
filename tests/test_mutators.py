@@ -1,4 +1,5 @@
 import unittest
+from collections.abc import Sequence
 
 from mutant_strain.config import DEFAULT_ASSERTIONS
 from mutant_strain.mutators import Mutant, Suppressions, apply_mutant, generate_mutants, suppressions
@@ -241,3 +242,60 @@ class AssertionsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DecisionsTest(unittest.TestCase):
+    """How many decisions each line holds: what a compiler turns into a branch that the tests can take both ways."""
+
+    def decisions(self, source: str, assertions: Sequence[str] = ()) -> dict[int, int]:
+        return dict(suppressions(source, (), assertions).decisions)
+
+    def test_a_condition_a_loop_a_switch_and_a_short_circuit_are_each_a_decision(self) -> None:
+        source = (
+            "if (a) b();\nwhile (a) b();\nfor (;a;) b();\nswitch (a) {}\nc = a ? b : d;\nc = a && b;\nc = a || b;\n"
+        )
+        self.assertEqual(self.decisions(source), dict.fromkeys(range(1, 8), 1))
+
+    def test_the_decisions_of_a_line_add_up(self) -> None:
+        self.assertEqual(self.decisions("x = 1;\nif (a && b || c) d = e ? f : g;\n"), {2: 4})
+
+    def test_a_line_without_a_decision_holds_none(self) -> None:
+        where = suppressions("int x = a + b;\nif (x) y();\n", ())
+        self.assertEqual([where.decisions_on(line) for line in (1, 2, 3)], [0, 1, 0])
+
+    def test_a_source_that_was_not_read_holds_none(self) -> None:
+        self.assertEqual(Suppressions().decisions_on(1), 0)
+
+    def test_what_a_comment_a_literal_or_a_directive_says_is_no_decision(self) -> None:
+        source = (
+            "// if (a && b)\n"
+            'const char* s = "a || b ? c : d";\n'
+            "char c = '?';\n"
+            "#if defined(A) && defined(B)\n"
+            "#endif\n"
+            "int iffy = whiled + forth;\n"
+        )
+        self.assertEqual(self.decisions(source), {})
+
+    def test_the_call_of_an_assertion_is_a_decision_of_the_line_where_it_starts(self) -> None:
+        source = "f();\nx = 1; MY_ASSERT(a > 0);\nkeep(a > 0);\n"
+        self.assertEqual(self.decisions(source, ("*ASSERT*",)), {2: 1})
+
+    def test_a_decision_inside_the_call_of_an_assertion_counts_for_the_line_where_the_call_starts(self) -> None:
+        # A compiler gives all the code of the call of a macro the line of its name.
+        source = "f();\nMY_ASSERT(a > 0\n          || b > 0);\nif (c) d();\n"
+        self.assertEqual(self.decisions(source, ("*ASSERT*",)), {2: 2, 4: 1})
+
+    def test_without_its_pattern_the_decisions_in_such_a_call_stay_on_their_lines(self) -> None:
+        self.assertEqual(self.decisions("f();\nMY_ASSERT(a > 0\n          || b > 0);\n"), {3: 1})
+
+    def test_what_comes_before_and_after_the_call_on_its_lines_is_outside_it(self) -> None:
+        source = "if (a) MY_ASSERT(b\n  && c); if (d) e();\n"
+        self.assertEqual(self.decisions(source, ("*ASSERT*",)), {1: 3, 2: 1})
+
+    def test_what_stands_right_after_the_parenthesis_that_closes_the_call_is_outside_it(self) -> None:
+        self.assertEqual(self.decisions("x = MY_ASSERT(a\n  )&& b;\n", ("*ASSERT*",)), {1: 1, 2: 1})
+
+    def test_each_of_several_assertions_holds_what_is_inside_its_own_call(self) -> None:
+        source = "assert(a &&\n  b); x = c || d;\ny = 2;\nassert(e\n  || f\n  || g);\nwhile (h) i();\n"
+        self.assertEqual(self.decisions(source, ("assert",)), {1: 2, 2: 1, 4: 3, 7: 1})

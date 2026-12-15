@@ -132,6 +132,72 @@ def function_named(name: str) -> dict[str, Any]:
     return {"name": name, "start_line": 1, "end_line": 1}
 
 
+def branch(count: int, throw: bool = False) -> dict[str, Any]:
+    return {"count": count, "fallthrough": False, "throw": throw}
+
+
+class TakenBothWaysTest(unittest.TestCase):
+    """The branches of a line that ran both ways. A sanitizer's check is a branch too, with a side that never runs."""
+
+    def line_with(self, *branches: dict[str, Any]) -> LineCoverage:
+        report = report_of("/work/src/math.cpp")
+        report["files"][0]["lines"][0]["branches"] = [*branches]
+        coverage: dict[Path, FileCoverage] = {}
+        merge_gcov_json(coverage, report)
+        return coverage[Path("/work/src/math.cpp")].lines[1]
+
+    def test_a_branch_whose_two_sides_ran_is_taken_both_ways(self) -> None:
+        self.assertEqual(self.line_with(branch(3), branch(2)), LineCoverage(1, 2, 2, both_ways=1))
+
+    def test_a_branch_with_a_side_that_never_ran_is_not(self) -> None:
+        self.assertEqual(self.line_with(branch(3), branch(0)), LineCoverage(1, 2, 1, both_ways=0))
+        self.assertEqual(self.line_with(branch(0), branch(3)), LineCoverage(1, 2, 1, both_ways=0))
+
+    def test_each_branch_of_a_line_is_looked_at_by_itself(self) -> None:
+        branches = [branch(3), branch(0), branch(1), branch(1), branch(0), branch(0), branch(2), branch(5)]
+        self.assertEqual(self.line_with(*branches), LineCoverage(1, 8, 5, both_ways=2))
+
+    def test_a_line_without_branches_has_none_taken_both_ways(self) -> None:
+        self.assertEqual(self.line_with(), LineCoverage(1, 0, 0, both_ways=0))
+
+    def test_the_return_from_a_call_and_its_exception_are_no_branch_of_the_code(self) -> None:
+        self.assertEqual(self.line_with(branch(5), branch(1, throw=True)), LineCoverage(1, 1, 1, both_ways=0))
+        self.assertEqual(self.line_with(branch(1, throw=True), branch(5)), LineCoverage(1, 1, 1, both_ways=0))
+
+    def test_the_branch_after_a_call_that_may_throw_is_still_read_with_its_other_side(self) -> None:
+        branches = [branch(5), branch(0, throw=True), branch(2), branch(3)]
+        self.assertEqual(self.line_with(*branches), LineCoverage(1, 3, 3, both_ways=1))
+
+    def test_the_return_from_a_call_is_not_read_as_a_side_of_the_branch_after_it(self) -> None:
+        sides = [branch(5), branch(0, throw=True), branch(2), branch(0)]
+        self.assertEqual(self.line_with(*sides), LineCoverage(1, 3, 2, both_ways=0))
+
+    def test_a_line_that_gcov_lists_no_branches_for_has_none(self) -> None:
+        report = report_of("/work/src/math.cpp")
+        del report["files"][0]["lines"][0]["branches"]
+        coverage: dict[Path, FileCoverage] = {}
+        merge_gcov_json(coverage, report)
+        self.assertEqual(coverage[Path("/work/src/math.cpp")].lines[1], LineCoverage(1, 0, 0, both_ways=0))
+
+    def test_a_last_branch_without_another_side_is_not_taken_both_ways(self) -> None:
+        self.assertEqual(self.line_with(branch(3), branch(2), branch(4)), LineCoverage(1, 3, 3, both_ways=1))
+
+    def test_llvm_names_the_sides_of_a_branch_one_after_the_other(self) -> None:
+        text = (
+            "file:/work/src/math.cpp\nlcount:1,4\nbranch:1,taken\nbranch:1,nottaken\nbranch:1,taken\nbranch:1,taken\n"
+        )
+        coverage: dict[Path, FileCoverage] = {}
+        merge_gcov_json(coverage, llvm_gcov_report(text, Path("/work/build")))
+        self.assertEqual(coverage[Path("/work/src/math.cpp")].lines[1], LineCoverage(4, 4, 3, both_ways=1))
+
+    def test_what_one_translation_unit_saw_both_ways_counts_for_the_line(self) -> None:
+        seen_once = LineCoverage(count=2, branches=4, branches_taken=3, both_ways=1)
+        seen_twice = LineCoverage(count=3, branches=4, branches_taken=4, both_ways=2)
+        merged = LineCoverage(count=5, branches=4, branches_taken=4, both_ways=2)
+        self.assertEqual(seen_once.merged(seen_twice), merged)
+        self.assertEqual(seen_twice.merged(seen_once), merged)
+
+
 class CollectTest(unittest.TestCase):
     """Collecting runs gcov on every data file a test wrote, several at once, and merges what they report in the
     order of the files."""
