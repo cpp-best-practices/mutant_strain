@@ -336,6 +336,15 @@ for one that a `static_assert` kills or a warning rejects:
 
 Survivors are labeled `not_reached` (needs a new test input) or `not_detected` (needs a stronger assertion) when branch coverage is available.
 
+A survivor is `not_reached` when a branch of its line was not taken and the line has more decisions than branches
+that ran both ways. The decisions are read from the source: `if`, `while`, `for`, `switch`, `?`, `&&`, `||` and the
+call of an assertion macro. They are counted because a sanitizer checks with branches too, and no test that passes
+takes the failing side of a check: with Clang and UBSan every signed `+` and every read through a pointer has one.
+On tinyxml2 and zlib, built with the sanitizers by GCC 15 and by Clang 24, 94% to 100% of the lines that get
+`not_reached` have a branch of the code that no test takes, and 84% to 95% of the lines with such a branch get it.
+The rest is `not_detected`: a decision inside a macro that is no assertion, a condition whose operator is on
+another line than its branch, and a `switch` of which several cases ran.
+
 Mutation score = detected ÷ (detected + survived), where detected is every state above `survived` in the table. When
 mutants lie in the calls of assertion macros, the summary gives a second score, which leaves those mutants out.
 

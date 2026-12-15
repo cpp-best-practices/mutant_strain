@@ -25,7 +25,7 @@ from mutant_strain.build import (
 )
 from mutant_strain.config import CONFIG_FILE, Config
 from mutant_strain.console import BOLD, DIM, GREEN, RED, RESET, YELLOW, Console, UiMode
-from mutant_strain.coverage import FileCoverage
+from mutant_strain.coverage import FileCoverage, LineCoverage
 from mutant_strain.ctest import RunResult, Scheduling
 from mutant_strain.safety_nets import Level, RelaxedSafetyNet, SafetyNet
 from mutant_strain.safety_nets import describe as describe_safety_net
@@ -46,6 +46,7 @@ from mutant_strain.runner import (
     needs_git,
     order_mutants,
     short_path,
+    survivor_kind,
 )
 
 MUTANT = Mutant("src/a.cpp", 3, 11, 40, "ror", "<", "<=")
@@ -452,6 +453,110 @@ class RecordTest(unittest.TestCase):
         self.assertIsNone(self.events.emit.call_args.kwargs["assertion"])
 
 
+class SurvivorKindTest(unittest.TestCase):
+    """What a survivor needs, from the branches of its line and the decisions that the code has there."""
+
+    def kind(self, line: LineCoverage | None, decisions: int) -> SurvivorKind | None:
+        return survivor_kind(FileCoverage({} if line is None else {7: line}), 7, decisions)
+
+    def test_a_line_without_coverage_or_without_branches_says_nothing(self) -> None:
+        self.assertIsNone(self.kind(None, 1))
+        self.assertIsNone(self.kind(LineCoverage(3, 0, 0), 1))
+
+    def test_the_coverage_of_another_line_says_nothing_of_this_one(self) -> None:
+        self.assertIsNone(survivor_kind(FileCoverage({8: LineCoverage(3, 2, 1)}), 7, 1))
+
+    def test_a_decision_that_the_tests_took_one_way_needs_another_input(self) -> None:
+        self.assertIs(self.kind(LineCoverage(3, 2, 1, both_ways=0), 1), SurvivorKind.NOT_REACHED)
+
+    def test_a_line_whose_branches_were_all_taken_needs_a_stronger_assertion(self) -> None:
+        self.assertIs(self.kind(LineCoverage(3, 2, 2, both_ways=1), 1), SurvivorKind.NOT_DETECTED)
+        # The compiler made one branch of two decisions.
+        self.assertIs(self.kind(LineCoverage(3, 2, 2, both_ways=1), 2), SurvivorKind.NOT_DETECTED)
+
+    def test_a_branch_that_no_test_takes_on_a_line_without_a_decision_is_the_check_of_a_sanitizer(self) -> None:
+        self.assertIs(self.kind(LineCoverage(3, 2, 1, both_ways=0), 0), SurvivorKind.NOT_DETECTED)
+
+    def test_with_each_decision_taken_both_ways_the_branches_left_are_checks_of_a_sanitizer(self) -> None:
+        self.assertIs(self.kind(LineCoverage(3, 6, 4, both_ways=1), 1), SurvivorKind.NOT_DETECTED)
+        self.assertIs(self.kind(LineCoverage(3, 8, 6, both_ways=2), 2), SurvivorKind.NOT_DETECTED)
+
+    def test_one_of_two_decisions_taken_one_way_needs_another_input(self) -> None:
+        self.assertIs(self.kind(LineCoverage(3, 8, 5, both_ways=1), 2), SurvivorKind.NOT_REACHED)
+
+
+class ClassifyTest(unittest.TestCase):
+    """What the run of a test on a mutant comes to: its state, what a survivor needs, and what the user reads."""
+
+    PASSED = RunResult(returncode=0, output="", duration=0.5, timed_out=False)
+    FAILED = RunResult(returncode=8, output="", duration=0.25, timed_out=False)
+    ONE_WAY = FileCoverage({MUTANT.line: LineCoverage(3, 2, 1)})
+
+    def planned(self, decisions: dict[int, int]) -> PlannedMutant:
+        return PlannedMutant(mock.Mock(), Suppressions(decisions=decisions), MUTANT)
+
+    def test_a_survivor_on_a_line_with_a_decision_taken_one_way_was_not_reached(self) -> None:
+        outcome = Runner.classify(self.PASSED, self.ONE_WAY, self.planned({MUTANT.line: 1}))
+        self.assertEqual(outcome, Outcome(MutantState.SURVIVED, SurvivorKind.NOT_REACHED, "0.50s, not_reached"))
+
+    def test_the_decisions_are_those_of_the_line_of_the_mutant(self) -> None:
+        outcome = Runner.classify(self.PASSED, self.ONE_WAY, self.planned({MUTANT.line + 1: 1}))
+        self.assertEqual(outcome, Outcome(MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, "0.50s, not_detected"))
+
+    def test_the_branches_are_those_of_the_line_of_the_mutant(self) -> None:
+        elsewhere = FileCoverage({MUTANT.line + 1: LineCoverage(3, 2, 1)})
+        outcome = Runner.classify(self.PASSED, elsewhere, self.planned({MUTANT.line: 1}))
+        self.assertEqual(outcome, Outcome(MutantState.SURVIVED, None, "0.50s"))
+
+    def test_a_mutant_that_a_test_detects_is_no_survivor_of_any_kind(self) -> None:
+        outcome = Runner.classify(self.FAILED, self.ONE_WAY, self.planned({MUTANT.line: 1}))
+        self.assertEqual(outcome, Outcome(MutantState.KILLED, None, "0.25s"))
+
+
+class EvaluateTest(unittest.TestCase):
+    """What one test says of one mutant in the per-test strategy: the mutant is put in place, built, and run."""
+
+    def setUp(self) -> None:
+        self.runner = object.__new__(Runner)
+        self.planned = PlannedMutant(mock.Mock(), Suppressions(), MUTANT)
+        self.known = self.runner.known_build_failure = mock.Mock(return_value=None)  # type: ignore[method-assign]
+        self.mutated = self.runner.mutated = mock.MagicMock()  # type: ignore[method-assign]
+        self.targets_for = self.runner.targets_for = mock.Mock(return_value=["unit_tests"])  # type: ignore[method-assign]
+        self.build_mutant = self.runner.build_mutant = mock.Mock(return_value=None)  # type: ignore[method-assign]
+        self.run_mutated = self.runner.run_mutated = mock.Mock(return_value=mock.sentinel.outcome)  # type: ignore[method-assign]
+
+    def evaluate(self) -> Outcome:
+        return self.runner.evaluate("unit", self.planned, 10.0, "the label")
+
+    def test_a_mutant_that_builds_is_run_on_the_test_with_its_timeout(self) -> None:
+        self.assertIs(self.evaluate(), mock.sentinel.outcome)
+        self.known.assert_called_once_with(self.planned)
+        self.mutated.assert_called_once_with(self.planned)
+        self.targets_for.assert_called_once_with(["unit"])
+        self.build_mutant.assert_called_once_with(self.planned, ["unit_tests"], "the label")
+        self.run_mutated.assert_called_once_with("unit", 10.0, self.planned, "the label")
+
+    def test_the_mutant_is_in_place_while_it_is_built_and_run_and_no_longer(self) -> None:
+        steps: list[str] = []
+        self.mutated.return_value.__enter__.side_effect = lambda *_: steps.append("in place")
+        self.mutated.return_value.__exit__.side_effect = lambda *_: steps.append("restored")
+        self.build_mutant.side_effect = lambda *_: steps.append("built")
+        self.run_mutated.side_effect = lambda *_: steps.append("run")
+        self.evaluate()
+        self.assertEqual(steps, ["in place", "built", "run", "restored"])
+
+    def test_a_mutant_that_does_not_build_is_not_run(self) -> None:
+        self.build_mutant.return_value = mock.sentinel.problem
+        self.assertIs(self.evaluate(), mock.sentinel.problem)
+        self.run_mutated.assert_not_called()
+
+    def test_a_mutant_known_to_break_the_build_is_neither_put_in_place_nor_built_nor_run(self) -> None:
+        self.known.return_value = mock.sentinel.known
+        self.assertIs(self.evaluate(), mock.sentinel.known)
+        for step in (self.mutated, self.build_mutant, self.run_mutated):
+            step.assert_not_called()
+
+
 class RunTheTestsOfAMutantTest(unittest.TestCase):
     """The tests that run on a built mutant, each counted for the estimate."""
 
@@ -475,7 +580,7 @@ class RunTheTestsOfAMutantTest(unittest.TestCase):
         found = self.runner.run_until_detected(self.planned, self.tests, "the label")
         self.assertEqual(
             self.classify.call_args_list,
-            [mock.call(run, mock.sentinel.coverage, MUTANT.line) for run in runs[: len(found)]],
+            [mock.call(run, mock.sentinel.coverage, self.planned) for run in runs[: len(found)]],
         )
         return found
 
@@ -514,11 +619,11 @@ class RunTheTestsOfAMutantTest(unittest.TestCase):
     def test_the_one_test_of_the_per_test_strategy_is_announced_run_classified_and_counted(self) -> None:
         self.classify = self.runner.classify = mock.Mock(return_value=self.killed)  # type: ignore[method-assign]
         with mock.patch("mutant_strain.runner.ctest.run_test", return_value=mock.sentinel.run) as run_test:
-            outcome = self.runner.run_mutated("unit", 10.0, mock.sentinel.coverage, 3, "the label")
+            outcome = self.runner.run_mutated("unit", 10.0, self.planned, "the label")
         self.assertIs(outcome, self.killed)
         self.console.status.assert_called_once_with("the label  running unit…")
         run_test.assert_called_once_with(Path("/build"), "unit", 10.0)
-        self.classify.assert_called_once_with(mock.sentinel.run, mock.sentinel.coverage, 3)
+        self.classify.assert_called_once_with(mock.sentinel.run, mock.sentinel.coverage, self.planned)
         self.assertEqual(self.runner.mutant_tests_run, 1)
 
 

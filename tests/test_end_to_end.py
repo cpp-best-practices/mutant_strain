@@ -149,6 +149,14 @@ int checked(int value, int limit)
   return value;
 }
 """
+# A shift by a count that is no constant: the sanitizer checks the count with a branch, and no test that passes takes
+# the side of that branch on which the check fails.
+CHECKED_BY_A_SANITIZER = """
+unsigned shifted(unsigned value, unsigned count)
+{
+  return (value << count) + 1u;
+}
+"""
 # What a test program keeps beside its sources: code that checks, which no target lists as a source.
 CHECKS_HEADER = """#ifndef CHECKS_HPP
 #define CHECKS_HPP
@@ -804,10 +812,32 @@ class EndToEndTest(unittest.TestCase):
 
         self.assertEqual(exit_code, 0, stdout + stderr)
         self.assertEqual(self.mutant_states()[-2:], [(25, "ror", "<=", "survived"), (25, "ror", ">=", "killed")])
-        self.assertIn("warning: survived [ror] `<` → `<=` (not_reached)", stdout)
-        self.assertIn("src/sample.cpp:25 `<` → `<=` survived (not_reached)", stdout)
+        # The line has no decision that the run knows of, so the branch that no test takes is none it can name.
+        self.assertIn("warning: survived [ror] `<` → `<=` (not_detected)", stdout)
+        self.assertIn("src/sample.cpp:25 `<` → `<=` survived (not_detected)", stdout)
         for words in ("in assert", "in calls of", "assertion macros"):
             self.assertNotIn(words, stdout)
+
+    def test_the_check_of_a_sanitizer_is_no_branch_that_a_survivor_did_not_reach(self) -> None:
+        source = self.root / "src" / "sample.cpp"
+        source.write_text(source.read_text() + CHECKED_BY_A_SANITIZER)
+        header = self.root / "include" / "sample.hpp"
+        header.write_text(
+            header.read_text().replace("#endif", "unsigned shifted(unsigned value, unsigned count);\n#endif")
+        )
+        tests = self.root / "tests" / "sample_tests.cpp"
+        tests.write_text(tests.read_text().replace("  return 0;", "  return shifted(1u, 2u) != 0u ? 0 : 1;"))
+        configure_project(self.root, self.build_dir)
+
+        exit_code, stdout, stderr = self.run_sample_tests("lexer")
+
+        self.assertEqual(exit_code, 0, stdout + stderr)
+        self.assertEqual(self.mutant_states()[-1], (24, "aor", "-", "survived"))
+        # The line ran and holds no decision: its survivors need an assertion on the value, and no other input.
+        self.assertIn("warning: survived [aor] `+` → `-` (not_detected)", stdout)
+        # Whatever the line says of the other mutants of the function, the hint is that of the operator.
+        hinted = r"src/sample\.cpp:24 `\+` → `-` survived \(not_detected\)[^:\n]*: assert the computed value\n"
+        self.assertRegex(stdout, hinted)
 
     def test_a_mutant_that_a_test_run_by_the_build_itself_detects_is_killed(self) -> None:
         cmake_lists = self.root / "CMakeLists.txt"

@@ -4,7 +4,7 @@ import json
 import os
 import subprocess
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -19,12 +19,16 @@ class LineCoverage:
     count: int
     branches: int
     branches_taken: int
+    # The branches whose two sides both ran. The check of a sanitizer is a branch as well, and its failing side never
+    # runs in a test that passes: a branch that ran both ways is one of the code.
+    both_ways: int = 0
 
     def merged(self, other: "LineCoverage") -> "LineCoverage":
         return LineCoverage(
             count=self.count + other.count,
             branches=max(self.branches, other.branches),
             branches_taken=max(self.branches_taken, other.branches_taken),
+            both_ways=max(self.both_ways, other.both_ways),
         )
 
 
@@ -50,12 +54,23 @@ class FileCoverage:
         return min(enclosing, key=lambda function: function.end_line - function.start_line).name
 
 
+def _taken_both_ways(sides: Sequence[Mapping[str, Any]]) -> int:
+    """How many branches ran both ways, of the sides gcov lists for a line: those of a branch one after the other.
+
+    The return from a call and its exception are listed like the two sides of a branch, and are none of the code.
+    """
+    branches = zip(sides[0::2], sides[1::2])
+    return sum(1 for branch in branches if all(side["count"] > 0 and not side.get("throw") for side in branch))
+
+
 def _line_coverage(line: Mapping[str, Any]) -> LineCoverage:
-    branches = [branch for branch in line.get("branches", []) if not branch.get("throw", False)]
+    sides = line.get("branches", [])
+    branches = [side for side in sides if not side.get("throw")]
     return LineCoverage(
         count=int(line["count"]),
         branches=len(branches),
         branches_taken=sum(1 for branch in branches if branch["count"] > 0),
+        both_ways=_taken_both_ways(sides),
     )
 
 
