@@ -48,7 +48,10 @@ BITWISE = Family(
     "change a bitwise or shift operator",
     "assert the resulting bits, with operands for which the two operators give different ones",
 )
-FAMILIES = (BOUNDARY, NEGATION, EQUALITY, AND_TO_OR, OR_TO_AND, ARITHMETIC, BITWISE)
+LOGICAL_NOT = Family(
+    "logical-not", "cancel a `!`", "assert what the negated values decide, not just that the code runs"
+)
+FAMILIES = (BOUNDARY, NEGATION, EQUALITY, AND_TO_OR, OR_TO_AND, ARITHMETIC, BITWISE, LOGICAL_NOT)
 
 BOUNDARY_CHANGES = frozenset({("<", "<="), ("<=", "<"), (">", ">="), (">=", ">")})
 NEGATION_CHANGES = frozenset({("<", ">="), (">=", "<"), (">", "<="), ("<=", ">")})
@@ -69,7 +72,10 @@ def family_of(entry: CombinedResult) -> Family | None:
         return AND_TO_OR
     if change == ("||", "&&"):
         return OR_TO_AND
-    if entry.mutant.operator in ("aor", "asr", "uor"):
+    if change == ("!", "!!"):
+        return LOGICAL_NOT
+    # The `uod` that is left changes a sign.
+    if entry.mutant.operator in ("aor", "asr", "uor", "uod"):
         return ARITHMETIC
     return BITWISE if entry.mutant.operator in ("bor", "sor", "bsr") else None
 

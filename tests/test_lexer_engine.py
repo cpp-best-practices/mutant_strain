@@ -12,6 +12,9 @@ OR = ("lcr", "||", "&&")
 PRODUCT = ("aor", "*", "/")
 INCREMENT = ("uor", "++", "--")
 DECREMENT = ("uor", "--", "++")
+NOT = ("uod", "!", "!!")
+NEGATIVE = ("uod", "-", "+")
+DIFFERENCE = ("aor", "-", "+")
 GREATER = [("ror", ">", ">="), ("ror", ">", "<=")]
 LESS = [("ror", "<", "<="), ("ror", "<", ">=")]
 
@@ -50,7 +53,8 @@ class OperandTest(unittest.TestCase):
         )
         self.assertEqual(
             summary(source),
-            [PRODUCT, PRODUCT, AND, AND, PRODUCT, PRODUCT, PRODUCT, INCREMENT, PRODUCT, DECREMENT, AND, AND, PRODUCT],
+            [PRODUCT, NEGATIVE, PRODUCT, AND, NOT, AND, PRODUCT, PRODUCT]
+            + [PRODUCT, INCREMENT, PRODUCT, DECREMENT, AND, AND, PRODUCT],
         )
 
     def test_an_increment_after_its_operand_ends_a_left_operand(self) -> None:
@@ -68,6 +72,31 @@ class OperandTest(unittest.TestCase):
 
     def test_an_increment_that_the_source_starts_with_ends_no_left_operand(self) -> None:
         self.assertEqual(summary("++ *p"), [INCREMENT])
+
+    def test_a_minus_that_no_operand_stands_before_negates(self) -> None:
+        source = "-a; b = -c; f(-d, (-e), g[-h]); return -i; j = k ? -l : -m; n = o * -p; case -q: r = s - -t;"
+        self.assertEqual(
+            summary(source),
+            [NEGATIVE] * 8 + [("aor", "*", "/"), NEGATIVE, NEGATIVE, DIFFERENCE, NEGATIVE],
+        )
+
+    def test_a_minus_that_the_source_starts_with_negates(self) -> None:
+        self.assertEqual(summary("-a * b"), [NEGATIVE, PRODUCT])
+
+    def test_a_minus_after_the_operand_that_the_source_starts_with_subtracts(self) -> None:
+        self.assertEqual(summary("a - b"), [DIFFERENCE])
+
+    def test_a_minus_after_an_operand_subtracts(self) -> None:
+        self.assertEqual(
+            summary("a = b - c; d = e() - f[1] - 2; g = h++ - i;"), [DIFFERENCE] * 3 + [INCREMENT, DIFFERENCE]
+        )
+
+    def test_a_negation_needs_an_operand_after_it(self) -> None:
+        # A macro puts the operator that is its argument between operands, or before one: nothing says which.
+        self.assertEqual(summary("CHECK_OP(a, b, -); UNARY(!); UNARY(-, c);"), [])
+
+    def test_every_not_negates(self) -> None:
+        self.assertEqual(summary("if (!a && !f(b)) c = !(d < e);"), [NOT, AND, NOT, NOT, *LESS])
 
     def test_an_increment_that_starts_the_statement_after_a_condition_is_mutated(self) -> None:
         # There a `*` is the unary one of `*out = 1`, and no product; a `++` is itself wherever it stands.

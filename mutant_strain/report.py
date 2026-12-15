@@ -130,10 +130,13 @@ def hint(entry: CombinedResult) -> str:
         return f"test that `{entry.assertion}` fails, or name it under `arid` in {CONFIG_FILE}"
     if entry.survivor is SurvivorKind.NOT_REACHED:
         return NOT_REACHED_HINT
-    if entry.mutant.operator == "aor":
+    change = (entry.mutant.operator, entry.mutant.original)
+    if entry.mutant.operator == "aor" or change == ("uod", "-"):
         return "assert the computed value"
     if entry.mutant.operator in ("asr", "bsr", "uor"):
         return "assert the updated value"
+    if entry.mutant.operator == "uod":
+        return "assert what the negated value decides"
     return f"add a test where `{entry.mutant.original}` and `{entry.mutant.replacement}` give different results"
 
 

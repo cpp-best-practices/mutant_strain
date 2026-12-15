@@ -1,5 +1,5 @@
-"""The `lexer` engine: the operators that stand between two operands, and each `++` and `--`, found from the
-tokens alone.
+"""The `lexer` engine: the operators that stand between two operands, each `++` and `--`, and the `!` and `-` that
+negate an operand, found from the tokens alone.
 
 It needs nothing installed and reads any source. It has no parse tree, so it tells an operator from a template
 bracket or a declarator by the tokens around it, and by where it stands (`declarations`).
@@ -10,7 +10,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from .declarations import declarator_indices
 from .lexer import Token, TokenKind, branch_points, compiled, is_name, is_operator, nesting_change, tokenize
 from .operator_sites import OperatorSite
-from .replacements import REPLACEMENTS, STEPS
+from .replacements import NEGATIONS, REPLACEMENTS, STEPS
 
 BINARY_ONLY = frozenset({"+", "-", "*", "/", "%", "&"})
 # How many template argument lists each bracket opens, or with a minus closes.
@@ -134,20 +134,36 @@ def template_bracket_indices(tokens: Sequence[Token]) -> set[int]:
     return brackets
 
 
-def _mutable_tokens(tokens: Sequence[Token], branches: Mapping[int, Sequence[str]]) -> Iterator[Token]:
-    """The operators among `tokens`, the compiled tokens of a source, that stand between two operands."""
+def _sites(tokens: Sequence[Token], branches: Mapping[int, Sequence[str]]) -> Iterator[OperatorSite]:
+    """The operators among `tokens`, the compiled tokens of a source, that have their operands."""
     template_brackets = frozenset(template_bracket_indices(tokens))
     not_operators = template_brackets | declarator_indices(tokens, template_brackets, branches)
     for index, token in enumerate(tokens):
-        if token.kind is not TokenKind.OPERATOR or token.text not in REPLACEMENTS:
+        if token.kind is not TokenKind.OPERATOR:
             continue
-        # A `++` is no bracket and no declarator, wherever it stands.
-        if token.text in STEPS:
-            is_a_site = _is_a_step(tokens, index)
-        else:
-            is_a_site = index not in not_operators and _has_operands(tokens, index)
-        if is_a_site:
-            yield token
+        negates = token.text in NEGATIONS and _negates(tokens, index)
+        if negates or (token.text in REPLACEMENTS and _is_replaced(tokens, index, not_operators)):
+            yield OperatorSite(token.text, token.line, token.column, token.offset, negates)
+
+
+def _negates(tokens: Sequence[Token], index: int) -> bool:
+    """Whether the `!` or `-` in `tokens[index]` negates the operand after it: no operand ends before it.
+
+    After `operator` it is the name of a function, and before a number a `-` is the sign of that number.
+    """
+    if index > 0 and (_ends_an_operand(tokens, index - 1) or is_name(tokens, index - 1, "operator")):
+        return False
+    if not _starts_operand(tokens, index + 1):
+        return False
+    return tokens[index].text != "-" or tokens[index + 1].kind is not TokenKind.NUMBER
+
+
+def _is_replaced(tokens: Sequence[Token], index: int, not_operators: frozenset[int]) -> bool:
+    """Whether the operator `tokens[index]`, which is no negation, is one of an expression."""
+    # A `++` is no bracket and no declarator, wherever it stands.
+    if tokens[index].text in STEPS:
+        return _is_a_step(tokens, index)
+    return index not in not_operators and _has_operands(tokens, index)
 
 
 def _is_a_step(tokens: Sequence[Token], index: int) -> bool:
@@ -178,5 +194,4 @@ def _starts_operand(tokens: Sequence[Token], index: int) -> bool:
 
 def operator_sites(source: str) -> list[OperatorSite]:
     tokens = tokenize(source)
-    code = _mutable_tokens(compiled(tokens), branch_points(tokens))
-    return [OperatorSite(token.text, token.line, token.column, token.offset) for token in code]
+    return list(_sites(compiled(tokens), branch_points(tokens)))

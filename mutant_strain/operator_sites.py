@@ -20,6 +20,8 @@ class OperatorSite:
     line: int
     column: int
     offset: int
+    # Whether the operator negates the one operand after it, as in `!ok` and `-size`: a `-` between two subtracts.
+    negates: bool = False
 
 
 class ParsingEngine(Protocol):
@@ -40,15 +42,6 @@ class LineIndex:
         self.starts = [0, *(newline.end() for newline in _NEWLINE.finditer(source))]
         self.encoded_lines = source.encode(SOURCE_ENCODING, SOURCE_ERRORS).split(b"\n")
 
-    def site(self, text: str, line: int, column: int) -> OperatorSite | None:
-        """The site of `text` at `line`:`column`, or None when the source does not spell `text` there."""
-        if not 1 <= line <= len(self.starts) or column < 1:
-            return None
-        offset = self.starts[line - 1] + column - 1
-        if self.source[offset : offset + len(text)] != text:
-            return None
-        return OperatorSite(text, line, column, offset)
-
     def character_column(self, line: int, byte_column: int) -> int | None:
         """The column, in characters, of what a parser has at `byte_column`, which it counts in UTF-8 bytes."""
         if not 1 <= line <= len(self.encoded_lines) or byte_column < 1:
@@ -56,7 +49,16 @@ class LineIndex:
         prefix = self.encoded_lines[line - 1][: byte_column - 1]
         return len(prefix.decode(SOURCE_ENCODING, SOURCE_ERRORS)) + 1
 
-    def site_at_byte_column(self, text: str, line: int, byte_column: int) -> OperatorSite | None:
-        """Like `site`, for parsers that count the column in UTF-8 bytes rather than characters."""
+    def site_at_byte_column(self, text: str, line: int, byte_column: int, negates: bool) -> OperatorSite | None:
+        """The site of `text` at `line` and `byte_column`, or None when the source does not spell `text` there.
+
+        A parser counts the column in UTF-8 bytes rather than characters. `negates` says whether the operator negates
+        the one operand after it.
+        """
         column = self.character_column(line, byte_column)
-        return None if column is None else self.site(text, line, column)
+        if column is None:
+            return None
+        offset = self.starts[line - 1] + column - 1
+        if self.source[offset : offset + len(text)] != text:
+            return None
+        return OperatorSite(text, line, column, offset, negates)

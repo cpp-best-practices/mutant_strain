@@ -108,6 +108,19 @@ class PatternsTest(unittest.TestCase):
         [pattern] = find_patterns(combined)
         self.assertEqual((pattern.family.kind, len(pattern.mutant_ids)), ("arithmetic", 2))
 
+    def test_a_survivor_that_cancels_a_minus_sign_is_of_the_arithmetic_pattern(self) -> None:
+        combined = [entry("+", "-", "aor", offset=1), entry("-", "+", "uod", offset=2)]
+        [pattern] = find_patterns(combined)
+        self.assertEqual((pattern.family.kind, len(pattern.mutant_ids)), ("arithmetic", 2))
+
+    def test_survivors_that_cancel_a_not_are_a_pattern_of_their_own(self) -> None:
+        combined = [entry("!", "!!", "uod", offset=1), entry("!", "!!", "uod", offset=2), entry("-", "+", "uod")]
+        [pattern] = find_patterns(combined)
+        self.assertEqual(
+            pattern.summary(),
+            "2 survivors cancel a `!` in parser.cpp: assert what the negated values decide, not just that the code runs",
+        )
+
     def two_survivors_of_one_function(self) -> list[CombinedResult]:
         return [
             entry("&&", "||", "lcr", offset=1),
