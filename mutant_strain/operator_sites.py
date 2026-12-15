@@ -1,4 +1,4 @@
-"""What every mutation engine reports: where the source spells a binary or compound assignment operator."""
+"""What every mutation engine reports: where the source spells an operator that has a replacement."""
 
 import re
 from dataclasses import dataclass

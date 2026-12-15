@@ -95,6 +95,13 @@ class EngineCases(EngineCasesBase):
         )
         self.assertEqual(self.summary(source), [(5, "+", "-"), (6, ">", ">="), (6, ">", "<=")])
 
+    def test_increments_and_decrements_are_mutated(self) -> None:
+        source = "int f(int a, int *p) {\n  ++a;\n  a--;\n  return *p++ + --a;\n}\n"
+        self.assertEqual(
+            self.summary(source),
+            [(2, "++", "--"), (3, "--", "++"), (4, "++", "--"), (4, "+", "-"), (4, "--", "++")],
+        )
+
     def test_unary_operators_are_not_mutated(self) -> None:
         self.assertEqual(self.summary("int f(int x, int *p) {\n  return -x + *p;\n}\n"), [(2, "+", "-")])
 
@@ -256,6 +263,19 @@ class CppcheckDumpTest(unittest.TestCase):
                 OperatorSite("==", 3, 3, DUMP_SOURCE.index("==")),
             ],
         )
+
+    def test_an_increment_or_a_decrement_is_a_site_with_its_one_operand(self) -> None:
+        dump = one_configuration(
+            'id="1" column="2" str="++" astOperand1="8"', 'id="2" column="6" str="--" astOperand1="9"'
+        )
+        self.assertEqual(
+            cppcheck_engine.sites_from_dump(dump, "a++; --b;"),
+            [OperatorSite("++", 1, 2, 1), OperatorSite("--", 1, 6, 5)],
+        )
+
+    def test_an_increment_without_an_operand_is_no_site(self) -> None:
+        dump = one_configuration('id="1" column="2" str="++"', 'id="2" column="6" str="--" astOperand2="9"')
+        self.assertEqual(cppcheck_engine.sites_from_dump(dump, "a++; --b;"), [])
 
     def test_an_operator_that_nothing_replaces_is_no_site(self) -> None:
         dump = one_configuration('id="1" column="3" str="=" astOperand1="8" astOperand2="9"')

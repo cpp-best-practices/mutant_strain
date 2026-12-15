@@ -69,7 +69,7 @@ def family_of(entry: CombinedResult) -> Family | None:
         return AND_TO_OR
     if change == ("||", "&&"):
         return OR_TO_AND
-    if entry.mutant.operator in ("aor", "asr"):
+    if entry.mutant.operator in ("aor", "asr", "uor"):
         return ARITHMETIC
     return BITWISE if entry.mutant.operator in ("bor", "sor", "bsr") else None
 

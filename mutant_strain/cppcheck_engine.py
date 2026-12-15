@@ -1,4 +1,4 @@
-"""The `cppcheck` engine: binary operators from the abstract syntax tree in cppcheck's `--dump` output.
+"""The `cppcheck` engine: operators from the abstract syntax tree in cppcheck's `--dump` output.
 
 cppcheck reads a source alone, without the headers of the project, so it is the only engine that knows types and
 it knows only those of the standard library and of the source itself. Its types rule out an operator whose
@@ -22,7 +22,7 @@ from . import NAME, lexer_engine
 from .declarations import DECLARATORS
 from .lexer import Token, branch_points, closing_bracket, compiled, is_operator, tokenize
 from .operator_sites import SOURCE_ENCODING, SOURCE_ERRORS, EngineError, LineIndex, OperatorSite
-from .replacements import REPLACEMENTS
+from .replacements import REPLACEMENTS, STEPS
 
 CPPCHECK = "cppcheck"
 MISSING = "the cppcheck engine needs cppcheck on PATH"
@@ -102,6 +102,9 @@ TYPE = "valueType-type"
 NAMED_TYPE = "valueType-originalTypeName"
 # cppcheck gives the difference of two pointers this name, whatever they point to.
 POINTER_DIFFERENCE = "ptrdiff_t"
+# The attributes of a token that name its operands. A `++` or a `--` has the first one alone.
+OPERANDS = ("astOperand1", "astOperand2")
+STEP_OPERANDS = OPERANDS[:1]
 # An operand that the dump does not hold: it has no type, and says nothing.
 UNTYPED = ElementTree.Element("token")
 ARITHMETIC = frozenset(
@@ -126,7 +129,7 @@ def _subtracts_positions(token: ElementTree.Element, operands: Sequence[ElementT
 
 def _compiles_when_replaced(token: ElementTree.Element, tokens: Mapping[str | None, ElementTree.Element]) -> bool:
     """Whether the types that cppcheck found for the operands of `token` allow what replaces the operator."""
-    operands = [tokens.get(token.get(key), UNTYPED) for key in ("astOperand1", "astOperand2")]
+    operands = [tokens.get(token.get(key), UNTYPED) for key in OPERANDS]
     operator = token.get("str")
     if operator == "-" and _subtracts_positions(token, operands):
         return False
@@ -134,14 +137,16 @@ def _compiles_when_replaced(token: ElementTree.Element, tokens: Mapping[str | No
     return operator not in ARITHMETIC or all(operand.get(TYPE) != "container" for operand in operands)
 
 
-def _is_binary_operator(token: ElementTree.Element, declared_names: frozenset[str]) -> bool:
-    """An operator that can be replaced, written by the user (not by a macro) with two operands.
+def _is_an_operator(token: ElementTree.Element, declared_names: frozenset[str]) -> bool:
+    """An operator that can be replaced, written by the user (not by a macro) with its operands: two, or the one of a
+    `++` or `--`.
 
-    Neither operand is a name being declared, like `p` in `T *p`.
+    No operand is a name being declared, like `p` in `T *p`.
     """
-    operands = (token.get("astOperand1"), token.get("astOperand2"))
+    text = token.get("str")
+    operands = [token.get(key) for key in (STEP_OPERANDS if text in STEPS else OPERANDS)]
     return (
-        token.get("str") in REPLACEMENTS
+        text in REPLACEMENTS
         and token.get("macroName") is None
         and all(operand is not None for operand in operands)
         and not any(operand in declared_names for operand in operands)
@@ -173,7 +178,7 @@ def _read_configuration(
             continue
         line, column = int(token.get("linenr", "0")), int(token.get("column", "0"))
         reading.lines.add(line)
-        if not _is_binary_operator(token, declared_names) or not _compiles_when_replaced(token, tokens):
+        if not _is_an_operator(token, declared_names) or not _compiles_when_replaced(token, tokens):
             continue
         text = token.attrib["str"]
         site = index.site_at_byte_column(text, line, column)

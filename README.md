@@ -284,6 +284,7 @@ not matched by `exclude`, and not [test code](#configuration).
 | `bor` | `&` `\|` `^` | `&` ↔ `\|`, `^` → `&` |
 | `sor` | `<<` `>>` | the other |
 | `bsr` | `&=` `\|=` `^=` `<<=` `>>=` | `&=` ↔ `\|=`, `^=` → `&=`, `<<=` ↔ `>>=` |
+| `uor` | `++` `--` | the other |
 
 A `<<` or `>>` that writes to a stream or reads from one is no shift, and is left alone. No engine knows the types of
 the operands, so it is told by how the chain of operators is used: a string is one of its operands or a character
@@ -294,6 +295,10 @@ not compile.
 An arithmetic operator beside a string literal is left alone as well: `"total " + name` joins two strings, and a
 string has no `-`, so the mutant would never compile. Between two names, as in `prefix + name`, only the types tell,
 and such a mutant stays one that does not compile.
+
+A `++` or `--` is swapped wherever it changes a value, before its operand or after it, and in the step of a loop
+as well: a loop that steps the wrong way is detected like any other change, and where it is not, no test runs that
+loop a second time. The `++` of `operator++` is a name, and is left alone.
 
 [`operators`](#configuration) chooses the classes.
 
@@ -314,6 +319,8 @@ Leaving the arithmetic on string literals alone took 37 mutants that do not comp
 are for `ror`, `lcr`, `aor` and `asr`. Of the 1,164 mutants of `bor`, `sor` and `bsr` on executed lines of the same
 projects, 17 do not compile (1.5%), with either of the first two engines: a class that has `<<=` and no `>>=`, a
 shift that overflows in a constant expression, and stream output that is told by neither sign above.
+Of the 793 mutants of `uor`, 45 do not compile (5.7%), all of them in fmt: 42 step an output iterator back, which
+has no `--`, and 3 break the parsing of a format string that fmt does at compile time.
 `--engine auto` takes `tree-sitter` when it is installed and the `lexer` otherwise. `cppcheck` is for those who ask for
 it: it stops the run at a file it cannot parse, which was a third of the files of ten projects. `tree-sitter` and the
 lexer resolve no types, and `cppcheck` reads a source without the headers of its project, so some mutants are not
@@ -471,7 +478,7 @@ patterns are used: `assert`, `Assert`, `*ASSERT*`, `CHECK`, `DCHECK`, `*_CHECK`,
 reports no mutant apart. A name that `arid` matches as well is not mutated at all.
 
 `operators` names the [classes of operators](#what-is-mutated) that are mutated. Without the key all of them are:
-`ror`, `lcr`, `aor`, `asr`, `bor`, `sor` and `bsr`. A project that compares its score with an earlier one lists the
+`ror`, `lcr`, `aor`, `asr`, `bor`, `sor`, `bsr` and `uor`. A project that compares its score with an earlier one lists the
 classes that the earlier run had.
 
 `[safety_nets]` sets the level of single [safety nets](#safety-nets); `--safety-nets` on the command line overrides the whole table.
@@ -573,8 +580,8 @@ mutant was generated.
   `include/a.hpp: 46 mutants on 30 lines, each rebuilds 22 translation units`: a header to `exclude`, or to leave
   for a run overnight.
 - Builds run one at a time. `-j` only runs the tests of one mutant in parallel.
-- Only the operators in [What is mutated](#what-is-mutated) are mutated: no `++` or `--`, no unary operators, no
-  constants, no statements.
+- Only the operators in [What is mutated](#what-is-mutated) are mutated: no unary `!` or `-`, no constants, no
+  statements.
 - The engines know few types or none, so part of the mutants does not compile; they cost a compile each and are
   reported as `compile_error`.
 - Code vendored into the source tree is mutated like the project's own unless `exclude` names it. mutant_strain warns

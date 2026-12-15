@@ -132,7 +132,7 @@ def hint(entry: CombinedResult) -> str:
         return NOT_REACHED_HINT
     if entry.mutant.operator == "aor":
         return "assert the computed value"
-    if entry.mutant.operator in ("asr", "bsr"):
+    if entry.mutant.operator in ("asr", "bsr", "uor"):
         return "assert the updated value"
     return f"add a test where `{entry.mutant.original}` and `{entry.mutant.replacement}` give different results"
 
