@@ -102,8 +102,21 @@ class EngineCases(EngineCasesBase):
             [(2, "++", "--"), (3, "--", "++"), (4, "++", "--"), (4, "+", "-"), (4, "--", "++")],
         )
 
-    def test_unary_operators_are_not_mutated(self) -> None:
-        self.assertEqual(self.summary("int f(int x, int *p) {\n  return -x + *p;\n}\n"), [(2, "+", "-")])
+    def test_a_negation_is_mutated(self) -> None:
+        source = (
+            "int f(int x, bool ok, int *p) {\n  int y = +x;\n  if (!ok) { return -x; }\n  return 2 * -x + *p - ~y;\n}\n"
+        )
+        self.assertEqual(
+            self.summary(source),
+            [(3, "!", "!!"), (3, "-", "+"), (4, "*", "/"), (4, "-", "+"), (4, "+", "-"), (4, "-", "+")],
+        )
+
+    def test_a_not_before_a_number_is_mutated(self) -> None:
+        self.assertEqual(self.summary("bool f() {\n  return !0;\n}\n"), [(2, "!", "!!")])
+
+    def test_the_sign_of_a_number_belongs_to_the_number(self) -> None:
+        source = "int g(int, int);\nint f(int x) {\n  return g(x * -1, - 2);\n}\n"
+        self.assertEqual(self.summary(source), [(3, "*", "/")])
 
     def test_template_brackets_are_not_mutated(self) -> None:
         source = (
@@ -261,14 +274,17 @@ DUMP = """<?xml version="1.0"?>
 """
 # The lexer reads a product in the first line: only what cppcheck says of `p`, that it is declared there, rules it out.
 DUMP_SOURCE = "y = r(Foo *p);\nint x = a+-b + ADD(a) < c;\nb == c;\n"
+# The `-` of `-b`, which has one operand in the dump.
+SIGN = OperatorSite("-", 2, 11, DUMP_SOURCE.index("-"), negates=True)
 
 
 class CppcheckDumpTest(unittest.TestCase):
-    def test_binary_operators_of_the_main_file_without_declarators_or_macros(self) -> None:
+    def test_the_operators_of_the_main_file_without_declarators_or_macros(self) -> None:
         self.assertEqual(
             cppcheck_engine.sites_from_dump(DUMP, DUMP_SOURCE),
             [
                 OperatorSite("+", 2, 10, DUMP_SOURCE.index("+")),
+                SIGN,
                 OperatorSite("<", 2, 23, DUMP_SOURCE.index("<")),
                 OperatorSite("==", 3, 3, DUMP_SOURCE.index("==")),
             ],
@@ -281,6 +297,38 @@ class CppcheckDumpTest(unittest.TestCase):
         self.assertEqual(
             cppcheck_engine.sites_from_dump(dump, "a++; --b;"),
             [OperatorSite("++", 1, 2, 1), OperatorSite("--", 1, 6, 5)],
+        )
+
+    def test_a_negation_is_a_site_with_its_one_operand(self) -> None:
+        dump = one_configuration(
+            'id="1" column="1" str="!" astOperand1="8"',
+            'id="2" column="6" str="-" astOperand1="9"',
+            'id="9" column="7" str="b" type="name"',
+        )
+        self.assertEqual(
+            cppcheck_engine.sites_from_dump(dump, "!a + -b;"),
+            [OperatorSite("!", 1, 1, 0, negates=True), OperatorSite("-", 1, 6, 5, negates=True)],
+        )
+
+    def test_a_negation_has_one_operand_and_is_not_from_a_macro(self) -> None:
+        for text, attributes in (
+            ("!", ""),
+            ("!", 'astOperand2="9"'),
+            ("!", 'astOperand1="8" astOperand2="9"'),
+            ("!", 'astOperand1="8" macroName="NOT"'),
+            ("~", 'astOperand1="8"'),
+        ):
+            with self.subTest(text=text, attributes=attributes):
+                dump = one_configuration(f'id="1" column="1" str="{text}" {attributes}')
+                self.assertEqual(cppcheck_engine.sites_from_dump(dump, f"{text}a;"), [])
+
+    def test_the_sign_of_a_number_after_a_cast_is_no_site(self) -> None:
+        number, name = 'id="2" column="16" str="1" type="number"', 'id="2" column="16" str="b" type="name"'
+        sign = 'id="1" column="15" str="-" astOperand1="2"'
+        self.assertEqual(cppcheck_engine.sites_from_dump(one_configuration(sign, number), "a = (unsigned)-1;"), [])
+        self.assertEqual(
+            cppcheck_engine.sites_from_dump(one_configuration(sign, name), "a = (unsigned)-b;"),
+            [OperatorSite("-", 1, 15, 14, negates=True)],
         )
 
     def test_an_increment_without_an_operand_is_no_site(self) -> None:
@@ -306,7 +354,7 @@ class CppcheckDumpTest(unittest.TestCase):
     def test_tokens_that_do_not_match_the_source_are_dropped(self) -> None:
         self.assertEqual(
             cppcheck_engine.sites_from_dump(DUMP, DUMP_SOURCE.replace("==", "!=")),
-            [OperatorSite("+", 2, 10, DUMP_SOURCE.index("+")), OperatorSite("<", 2, 23, DUMP_SOURCE.index("<"))],
+            [OperatorSite("+", 2, 10, DUMP_SOURCE.index("+")), SIGN, OperatorSite("<", 2, 23, DUMP_SOURCE.index("<"))],
         )
 
 
@@ -415,6 +463,11 @@ def operator(text: str, column: int, more: str = "") -> str:
     return f'column="{column}" str="{escape(text)}" astOperand1="98" astOperand2="99" {more}'
 
 
+def negation(text: str, column: int) -> str:
+    """A `!` or `-` of a dump before its one operand, at `column` of the first line."""
+    return f'column="{column}" str="{text}" astOperand1="98"'
+
+
 def placed(sites: list[OperatorSite]) -> list[str]:
     return [f"{site.line}:{site.column} {site.text}" for site in sites]
 
@@ -443,6 +496,13 @@ class CppcheckMacroArgumentTest(unittest.TestCase):
         self.assertEqual(
             self.sites("MAX(a < b, c + d);", operator("<", 1, 'macroName="MAX"'), operator("+", 1)), ["1:14 +"]
         )
+
+    def test_a_negation_at_the_position_of_a_call_is_where_the_lexer_reads_one_in_the_arguments(self) -> None:
+        # cppcheck read no subtraction in the call: the `-` between `b` and `c` is none of its operators.
+        self.assertEqual(self.sites("CHECK(!a, -b - c);", negation("!", 1), negation("-", 1)), ["1:7 !", "1:11 -"])
+
+    def test_a_subtraction_at_the_position_of_a_call_is_no_negation_in_the_arguments(self) -> None:
+        self.assertEqual(self.sites("CHECK(-b - c);", operator("-", 1)), ["1:10 -"])
 
     def test_an_operator_whose_replacement_the_types_rule_out_is_no_site_in_an_argument_either(self) -> None:
         self.assertEqual(self.sites("CHECK(last - first);", operator("-", 1, DIFFERENCE)), [])

@@ -8,7 +8,7 @@ from pathlib import Path
 from types import ModuleType
 
 from mutant_strain.config import DEFAULT_ASSERTIONS, KNOWN_KEYS
-from mutant_strain.replacements import OPERATOR_CLASSES, REPLACEMENTS
+from mutant_strain.replacements import NEGATIONS, OPERATOR_CLASSES, REPLACEMENTS
 from mutant_strain.results import SCORED_STATES, MutantState
 from mutant_strain.safety_nets import DEFAULT_LEVELS, SafetyNet
 
@@ -92,7 +92,7 @@ class WhatIsMutatedTest(unittest.TestCase):
                 operators = re.findall(r"`([^`]+)`", cells[2].replace("\N{BROKEN BAR}", "|"))
                 listed.setdefault(first.group(1), set()).update(operators)
         expected: dict[str, set[str]] = {}
-        for operator, (operator_class, _) in REPLACEMENTS.items():
+        for operator, (operator_class, _) in (*REPLACEMENTS.items(), *NEGATIONS.items()):
             expected.setdefault(operator_class, set()).add(operator)
 
         self.assertEqual(listed, expected)

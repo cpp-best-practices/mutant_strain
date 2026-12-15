@@ -183,6 +183,16 @@ int count_set(unsigned bits)
   return count;
 }
 """
+# A value that is negated or kept: the two operators of the class `uod`, a `!` and a `-` before their one operand.
+MIRRORED = """
+int mirrored(int value, bool keep)
+{
+  if (!keep) {
+    return -value;
+  }
+  return value;
+}
+"""
 # What a test program keeps beside its sources: code that checks, which no target lists as a source.
 CHECKS_HEADER = """#ifndef CHECKS_HPP
 #define CHECKS_HPP
@@ -846,12 +856,21 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual({operator for _, operator, _, _ in states}, {"ror", "bsr"})
         self.assertEqual(states[-1], (26, "bsr", "&=", "killed"))
 
+    def states_of(self, operator: str) -> tuple[list[tuple[int, str, str, str]], str]:
+        """The states of the mutants of the class `operator` in a run of the sample tests, and what the run printed."""
+        exit_code, stdout, stderr = self.run_sample_tests("lexer")
+        self.assertEqual(exit_code, 0, stdout + stderr)
+        return [state for state in self.mutant_states() if state[1] == operator], stdout
+
     def count_bits(self, check: str) -> tuple[list[tuple[int, str, str, str]], str]:
         """The states of the `uor` mutants of a run on a function that counts bits, with the `check` of its test."""
         self.add_a_function(COUNTED_BITS, "int count_set(unsigned bits);", check)
-        exit_code, stdout, stderr = self.run_sample_tests("lexer")
-        self.assertEqual(exit_code, 0, stdout + stderr)
-        return [state for state in self.mutant_states() if state[1] == "uor"], stdout
+        return self.states_of("uor")
+
+    def mirror(self, check: str) -> tuple[list[tuple[int, str, str, str]], str]:
+        """The states of the `uod` mutants of a run on a function that negates, with the `check` of its test."""
+        self.add_a_function(MIRRORED, "int mirrored(int value, bool keep);", check)
+        return self.states_of("uod")
 
     def test_increments_and_decrements_are_mutated(self) -> None:
         # Two of the eight bits are set: a loop that ends after one round counts one of them.
@@ -864,6 +883,21 @@ class EndToEndTest(unittest.TestCase):
 
         self.assertEqual(states, [(25, "uor", "--", "survived"), (27, "uor", "--", "survived")])
         self.assertRegex(stdout, r"src/sample\.cpp:27 `\+\+` → `--` survived[^:\n]*: assert the updated value\n")
+
+    def test_negations_are_mutated(self) -> None:
+        states, _ = self.mirror("mirrored(3, false) == -3")
+
+        self.assertEqual(states, [(24, "uod", "!!", "killed"), (25, "uod", "+", "killed")])
+
+    def test_a_negation_that_survives_asks_for_what_it_changes(self) -> None:
+        # Zero is its own negative. Both branches are taken, so the survivors are reached.
+        states, stdout = self.mirror("mirrored(0, false) == 0 && mirrored(0, true) == 0")
+
+        self.assertEqual(states, [(24, "uod", "!!", "survived"), (25, "uod", "+", "survived")])
+        self.assertRegex(
+            stdout, r"src/sample\.cpp:24 `!` → `!!` survived[^:\n]*: assert what the negated value decides\n"
+        )
+        self.assertRegex(stdout, r"src/sample\.cpp:25 `-` → `\+` survived[^:\n]*: assert the computed value\n")
 
     def test_the_mutants_in_an_assertion_are_tested_and_reported_apart(self) -> None:
         self.use_an_assertion()

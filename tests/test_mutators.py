@@ -89,8 +89,27 @@ class GenerateMutantsTest(unittest.TestCase):
     def test_an_increment_that_a_class_declares_or_that_is_called_by_its_name_is_not_mutated(self) -> None:
         self.assertEqual(summary("T& operator++(); T operator--(int) { return *this; } it.operator++();"), [])
 
-    def test_unary_operators_are_not_mutated(self) -> None:
-        self.assertEqual(summary("return -x; y = *p; z = (-1);"), [])
+    def test_a_negation_is_replaced_by_what_leaves_its_operand_as_it_is(self) -> None:
+        self.assertEqual(
+            summary("return !ok; x = -y; z = a - -b;"),
+            [("uod", "!", "!!"), ("uod", "-", "+"), ("aor", "-", "+"), ("uod", "-", "+")],
+        )
+
+    def test_the_sign_of_a_number_belongs_to_the_number(self) -> None:
+        self.assertEqual(summary("return -1; z = (-2.5); case -3: break; w = {-4, -0x5u};"), [])
+
+    def test_a_negation_that_a_class_declares_or_that_is_called_by_its_name_is_not_mutated(self) -> None:
+        self.assertEqual(summary("bool operator!() const; T operator-() const; it.operator!(); it.operator-();"), [])
+
+    def test_other_unary_operators_are_not_mutated(self) -> None:
+        self.assertEqual(summary("y = *p; z = +x; w = ~bits;"), [])
+
+    def test_a_negation_and_a_subtraction_are_of_two_classes(self) -> None:
+        source = "x = -a - b;"
+        for operators, columns in ((("uod",), [5]), (("aor",), [8]), (("uod", "aor"), [5, 8])):
+            with self.subTest(operators=operators):
+                mutants = generate_mutants("f.cpp", source, operators=operators)
+                self.assertEqual([mutant.column for mutant in mutants], columns)
 
     def test_the_address_of_an_object_is_not_mutated(self) -> None:
         self.assertEqual(summary("p = &x; f(&y, &z); return &w; q = (&v);"), [])

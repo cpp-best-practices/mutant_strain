@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from . import cppcheck_engine, lexer_engine, tree_sitter_engine
 from .lexer import Token, TokenKind, closing_bracket, compiled, is_operator, nesting_change, tokenize
 from .operator_sites import EngineError, OperatorSite, ParsingEngine
-from .replacements import OPERATOR_CLASSES, REPLACEMENTS
+from .replacements import NEGATIONS, OPERATOR_CLASSES, REPLACEMENTS
 from .streams import SHIFTS, stream_operators
 
 MUTATE_OFF = "mutate-off"
@@ -127,9 +127,10 @@ def mutants_at(
     mutants: list[Mutant] = []
     per_line: dict[int, int] = {}
     for site in sites:
-        if site.text not in REPLACEMENTS or (lines is not None and site.line not in lines):
+        table = NEGATIONS if site.negates else REPLACEMENTS
+        if site.text not in table or (lines is not None and site.line not in lines):
             continue
-        operator, replacements = REPLACEMENTS[site.text]
+        operator, replacements = table[site.text]
         if operator not in operators:
             continue
         for replacement in replacements:

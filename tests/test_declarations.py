@@ -300,7 +300,7 @@ class PreprocessorBranchTest(unittest.TestCase):
             "void f(int a) {\n#if FAST\n  if (a) {\n#else\n  if (!a) {\n#endif\n    g(a * b);\n  }\n}\n"
             "Node* h(Node* n);\n"
         )
-        self.assertEqual(operators(source), ["*"])
+        self.assertEqual(operators(source), ["!", "*"])
 
     def test_a_brace_that_each_branch_closes_is_closed_once(self) -> None:
         source = "void f() {\n  if (a) {\n#ifdef X\n  }\n#elif Y\n  }\n#else\n  }\n#endif\n  g(a * b);\n}\n"

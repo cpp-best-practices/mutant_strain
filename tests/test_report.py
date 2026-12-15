@@ -365,6 +365,12 @@ class HintTest(unittest.TestCase):
             with self.subTest(original=original):
                 self.assertEqual(hint(self.survivor("uor", original, replacement)), "assert the updated value")
 
+    def test_a_minus_sign_that_survives_asks_for_the_computed_value(self) -> None:
+        self.assertEqual(hint(self.survivor("uod", "-", "+")), "assert the computed value")
+
+    def test_a_not_that_survives_asks_for_what_the_negated_value_decides(self) -> None:
+        self.assertEqual(hint(self.survivor("uod", "!", "!!")), "assert what the negated value decides")
+
     def test_a_bitwise_operator_or_a_shift_that_survives_asks_for_a_test_that_tells_the_two_apart(self) -> None:
         self.assertEqual(hint(self.survivor("bor", "&", "|")), "add a test where `&` and `|` give different results")
         self.assertEqual(

@@ -56,7 +56,9 @@ CLASS_AFTER_A_MACRO = """class API Exception : public std::runtime_error {
 
 
 def sites(source: str) -> list[str]:
-    return [f"{site.line}:{site.column} {site.text}" for site in tree_sitter_engine.operator_sites(source)]
+    """Where the engine reads each operator of `source`: `3:9 -` between two operands, `3:9 -x` where it negates one."""
+    found = tree_sitter_engine.operator_sites(source)
+    return [f"{site.line}:{site.column} {site.text}{'x' if site.negates else ''}" for site in found]
 
 
 @unittest.skipUnless(tree_sitter_engine.is_available(), "needs the tree-sitter and tree-sitter-cpp packages")
@@ -99,6 +101,17 @@ class UnplacedTokenTest(unittest.TestCase):
 
 
 @unittest.skipUnless(tree_sitter_engine.is_available(), "needs the tree-sitter and tree-sitter-cpp packages")
+class OneOperandTest(unittest.TestCase):
+    """Of the operators before their one operand, those that negate it are sites."""
+
+    def test_an_operator_that_negates_its_operand_is_a_site(self) -> None:
+        self.assertEqual(sites("int f(int x, bool ok) { return !ok * -x; }"), ["1:32 !x", "1:36 *", "1:38 -x"])
+
+    def test_an_operator_that_gives_its_operand_or_its_complement_is_no_site(self) -> None:
+        self.assertEqual(sites("int f(int x) { return +x * ~x; }"), ["1:26 *"])
+
+
+@unittest.skipUnless(tree_sitter_engine.is_available(), "needs the tree-sitter and tree-sitter-cpp packages")
 class TemplateArgumentsTest(unittest.TestCase):
     """`a < b && c > d` reads as `a<b && c>` and `d`: a template name with its arguments, and what follows it."""
 
@@ -120,8 +133,13 @@ class TemplateArgumentsTest(unittest.TestCase):
             self.assertEqual(sites(source), [f"1:{source.index('+') + 1} +"])
             second_reading.assert_not_called()
 
-    def test_two_comparisons_are_sites_and_the_sign_after_them_is_none(self) -> None:
-        self.assertEqual(sites(BETWEEN_INFINITIES), ["3:26 &&", "3:35 <", "3:41 &&", "3:50 >"])
+    def test_two_comparisons_are_sites_and_the_sign_after_them_negates(self) -> None:
+        # The parser reads what `-inf` is subtracted from. The lexer reads a negation there, and is the one to say.
+        self.assertEqual(sites(BETWEEN_INFINITIES), ["3:12 !x", "3:26 &&", "3:35 <", "3:41 &&", "3:50 >", "3:52 -x"])
+
+    def test_a_subtraction_after_two_comparisons_is_one(self) -> None:
+        source = "bool f(int a, int b, int c, int d) { return a < b && c > d - 1; }\n"
+        self.assertEqual(sites(source), ["1:47 <", "1:51 &&", "1:56 >", "1:60 -"])
 
     def test_two_comparisons_before_a_parenthesis_are_sites(self) -> None:
         source = "bool f(int a, int b, int c, int d) { return a < b && c > (d + 1); }\n"
@@ -132,11 +150,14 @@ class TemplateArgumentsTest(unittest.TestCase):
         self.assertEqual(sites(source), ["2:16 +", "2:20 <", "2:28 ||", "2:37 -", "2:44 >=", "2:52 +", "2:56 -"])
 
     def test_each_pair_of_comparisons_in_a_source_is_looked_at(self) -> None:
-        self.assertEqual(sites(INSIDE + BETWEEN), ["1:54 <", "1:60 &&", "1:69 >", "2:66 <", "2:74 &&", "2:83 >"])
+        self.assertEqual(
+            sites(INSIDE + BETWEEN),
+            ["1:54 <", "1:60 &&", "1:69 >", "1:71 -x", "2:66 <", "2:74 &&", "2:83 >", "2:85 -x"],
+        )
 
     def test_comparisons_and_tokens_that_the_parser_could_not_place_are_both_looked_at(self) -> None:
-        self.assertEqual(sites(SMALLER + INSIDE), ["2:22 <", "5:54 <", "5:60 &&", "5:69 >"])
-        self.assertEqual(sites(INSIDE + LARGER), ["1:54 <", "1:60 &&", "1:69 >", "3:22 >"])
+        self.assertEqual(sites(SMALLER + INSIDE), ["2:22 <", "5:54 <", "5:60 &&", "5:69 >", "5:71 -x"])
+        self.assertEqual(sites(INSIDE + LARGER), ["1:54 <", "1:60 &&", "1:69 >", "1:71 -x", "3:22 >"])
 
     def test_template_arguments_that_compute_are_left_alone(self) -> None:
         source = "template <int N> int get(int);\nint f(int t) { return get<N + 1>(t) + 1; }\n"

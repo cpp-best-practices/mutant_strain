@@ -22,7 +22,7 @@ from . import NAME, lexer_engine
 from .declarations import DECLARATORS
 from .lexer import Token, branch_points, closing_bracket, compiled, is_operator, tokenize
 from .operator_sites import SOURCE_ENCODING, SOURCE_ERRORS, EngineError, LineIndex, OperatorSite
-from .replacements import REPLACEMENTS, STEPS
+from .replacements import NEGATIONS, REPLACEMENTS, STEPS
 
 CPPCHECK = "cppcheck"
 MISSING = "the cppcheck engine needs cppcheck on PATH"
@@ -153,6 +153,18 @@ def _is_an_operator(token: ElementTree.Element, declared_names: frozenset[str]) 
     )
 
 
+def _negates(token: ElementTree.Element, tokens: Mapping[str | None, ElementTree.Element]) -> bool:
+    """A `!` or `-` written by the user before its one operand. Before a number a `-` is the sign of that number."""
+    text, operand = token.get("str"), token.get("astOperand1")
+    return (
+        text in NEGATIONS
+        and token.get("macroName") is None
+        and operand is not None
+        and token.get("astOperand2") is None
+        and (text != "-" or tokens.get(operand, UNTYPED).get("type") != "number")
+    )
+
+
 @dataclass(slots=True)
 class _Reading:
     """What cppcheck found in a source, in every preprocessor configuration that it analyzed."""
@@ -160,8 +172,8 @@ class _Reading:
     # The operators that the source spells where cppcheck has them, by their offset.
     sites: dict[int, OperatorSite] = field(default_factory=dict)
     # The operators that it spells elsewhere, by where cppcheck has them: what a macro expands to has the position
-    # of its call, the arguments that the user wrote too.
-    moved: dict[tuple[int, int], set[str]] = field(default_factory=dict)
+    # of its call, the arguments that the user wrote too. Each is its text, and whether it negates.
+    moved: dict[tuple[int, int], set[tuple[str, bool]]] = field(default_factory=dict)
     # The lines that cppcheck has a token of.
     lines: set[int] = field(default_factory=set)
 
@@ -178,12 +190,13 @@ def _read_configuration(
             continue
         line, column = int(token.get("linenr", "0")), int(token.get("column", "0"))
         reading.lines.add(line)
-        if not _is_an_operator(token, declared_names) or not _compiles_when_replaced(token, tokens):
+        negates = _negates(token, tokens)
+        if not negates and not (_is_an_operator(token, declared_names) and _compiles_when_replaced(token, tokens)):
             continue
         text = token.attrib["str"]
-        site = index.site_at_byte_column(text, line, column)
+        site = index.site_at_byte_column(text, line, column, negates)
         if site is None:
-            reading.moved.setdefault((line, column), set()).add(text)
+            reading.moved.setdefault((line, column), set()).add((text, negates))
         else:
             reading.sites[site.offset] = site
 
@@ -214,7 +227,9 @@ def _in_arguments(
         closing = closing_bracket(code, name + 1)
         if closing is not None:
             arguments = range(code[name].offset, code[closing].offset)
-            yield from (site for site in by_lexer if site.text in operators and site.offset in arguments)
+            yield from (
+                site for site in by_lexer if (site.text, site.negates) in operators and site.offset in arguments
+            )
 
 
 def _unexplored_lines(code: Sequence[Token], branches: Iterable[int], explored: Collection[int]) -> set[int]:
