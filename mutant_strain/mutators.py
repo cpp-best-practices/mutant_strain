@@ -77,6 +77,16 @@ def resolve_engine(requested: Engine) -> Engine:
     return requested
 
 
+def _compiled_only(tokens: Sequence[Token], sites: list[OperatorSite]) -> list[OperatorSite]:
+    """`sites` without those that are no token of the compiled code.
+
+    A parser that could not place what is around them reads the words of a string, or the condition of a directive,
+    as an expression.
+    """
+    compiled_tokens = {token.offset: token.text for token in tokens}
+    return [site for site in sites if compiled_tokens.get(site.offset) == site.text]
+
+
 def _shifts_only(tokens: Sequence[Token], sites: list[OperatorSite]) -> list[OperatorSite]:
     """`sites` without the `<<` and `>>` that write to a stream or read from one: no engine tells those from shifts."""
     if not any(site.text in SHIFTS for site in sites):
@@ -103,7 +113,7 @@ def operator_sites(engine: Engine, source: str) -> list[OperatorSite]:
     resolved = resolve_engine(engine)
     read = lexer_engine.operator_sites if resolved is Engine.LEXER else PARSING_ENGINES[resolved].operator_sites
     tokens = compiled(tokenize(source))
-    return _numbers_only(tokens, _shifts_only(tokens, read(source)))
+    return _numbers_only(tokens, _shifts_only(tokens, _compiled_only(tokens, read(source))))
 
 
 def mutants_at(
