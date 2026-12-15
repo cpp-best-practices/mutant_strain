@@ -92,6 +92,10 @@ PATH=~/llvm-gcov:$PATH mutant_strain run --build-dir build-mutation
 
 Clang's source-based coverage (`-fprofile-instr-generate`) is not read: build with `--coverage`.
 
+The tests and the builds of a run do not see `DEBUGINFOD_URLS`, which Ubuntu sets in every shell. With it, the
+symbolizer of Clang's sanitizers asks a debug server before it finishes a report: 16 s for a report that takes 0.1 s.
+That is longer than the timeout of a small test, so a mutant that a sanitizer had caught was reported as `timeout`.
+
 ### 2. Run it
 
 ```sh

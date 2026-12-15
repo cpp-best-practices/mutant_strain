@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 import re
 import subprocess
 import time
@@ -12,6 +13,16 @@ from typing import Any
 
 # Extra time CTest gets to tear a timed-out test down before we kill CTest itself.
 KILL_GRACE_SECONDS = 10.0
+
+
+# The servers that `llvm-symbolizer` asks for debug information before a sanitizer of Clang finishes its report.
+# Ubuntu sets the variable in every shell, and a report then takes longer than the timeout of a mutant.
+DEBUG_SERVERS = "DEBUGINFOD_URLS"
+
+
+def offline(environ: Mapping[str, str]) -> dict[str, str]:
+    """`environ` for the tests of a run, and for the builds, whose steps may run tests: without the debug servers."""
+    return {name: value for name, value in environ.items() if name != DEBUG_SERVERS}
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +121,7 @@ def run_test(build_dir: Path, name: str, timeout: float) -> RunResult:
             text=True,
             errors="replace",
             timeout=timeout + KILL_GRACE_SECONDS,
+            env=offline(os.environ),
         )
     except subprocess.TimeoutExpired as expired:
         output = expired.output if isinstance(expired.output, str) else ""
