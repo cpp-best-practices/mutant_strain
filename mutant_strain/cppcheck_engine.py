@@ -1,14 +1,22 @@
-"""The `cppcheck` engine: binary operators from the abstract syntax tree in cppcheck's `--dump` output."""
+"""The `cppcheck` engine: binary operators from the abstract syntax tree in cppcheck's `--dump` output.
+
+cppcheck reads a source alone, without the headers of the project, so it is the only engine that knows types and
+it knows only those of the standard library and of the source itself. Its types rule out an operator whose
+replacement cannot compile. Where a type is unknown `Type* name` is a product for it, so the lexer is asked whether
+a `*`, `&` or `&&` stands where a declarator does.
+"""
 
 import shutil
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ElementTree
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 
-from . import NAME
+from . import NAME, lexer_engine
+from .declarations import DECLARATORS
 from .operator_sites import SOURCE_ENCODING, SOURCE_ERRORS, EngineError, LineIndex, OperatorSite
+from .replacements import REPLACEMENTS
 
 CPPCHECK = "cppcheck"
 MISSING = "the cppcheck engine needs cppcheck on PATH"
@@ -83,11 +91,52 @@ def _is_in_main_file(token: ElementTree.Element, main_file: str | None) -> bool:
     return token.get("file") == main_file
 
 
+# The attributes of a token that say what cppcheck found of its type.
+TYPE = "valueType-type"
+NAMED_TYPE = "valueType-originalTypeName"
+# cppcheck gives the difference of two pointers this name, whatever they point to.
+POINTER_DIFFERENCE = "ptrdiff_t"
+# An operand that the dump does not hold: it has no type, and says nothing.
+UNTYPED = ElementTree.Element("token")
+ARITHMETIC = frozenset(
+    operator for operator, (operator_class, _) in REPLACEMENTS.items() if operator_class in ("aor", "asr")
+)
+
+
+def _is_a_difference(operand: ElementTree.Element) -> bool:
+    """Whether the type of `operand` is written as a `ptrdiff_t`, that of `std` too."""
+    name = operand.get(NAMED_TYPE)
+    return name is not None and name.endswith(POINTER_DIFFERENCE)
+
+
+def _subtracts_positions(token: ElementTree.Element, operands: Sequence[ElementTree.Element]) -> bool:
+    """Whether the `-` in `token` is between two pointers or two iterators, whose sum does not compile.
+
+    A difference with an operand that is a `ptrdiff_t` has that name from its operand, and is arithmetic.
+    """
+    is_named_here = token.get(NAMED_TYPE) == POINTER_DIFFERENCE and not any(map(_is_a_difference, operands))
+    return is_named_here or [operand.get(TYPE) for operand in operands] == ["iterator", "iterator"]
+
+
+def _compiles_when_replaced(token: ElementTree.Element, tokens: Mapping[str | None, ElementTree.Element]) -> bool:
+    """Whether the types that cppcheck found for the operands of `token` allow what replaces the operator."""
+    operands = [tokens.get(token.get(key), UNTYPED) for key in ("astOperand1", "astOperand2")]
+    operator = token.get("str")
+    if operator == "-" and _subtracts_positions(token, operands):
+        return False
+    # A string is the container with a `+`, and no container has a `-`.
+    return operator not in ARITHMETIC or all(operand.get(TYPE) != "container" for operand in operands)
+
+
 def _is_binary_operator(token: ElementTree.Element, declared_names: frozenset[str]) -> bool:
-    """Written by the user (not by a macro) with two operands, none of them a name being declared like `p` in `T *p`."""
+    """An operator that can be replaced, written by the user (not by a macro) with two operands.
+
+    Neither operand is a name being declared, like `p` in `T *p`.
+    """
     operands = (token.get("astOperand1"), token.get("astOperand2"))
     return (
-        token.get("macroName") is None
+        token.get("str") in REPLACEMENTS
+        and token.get("macroName") is None
         and all(operand is not None for operand in operands)
         and not any(operand in declared_names for operand in operands)
     )
@@ -96,14 +145,17 @@ def _is_binary_operator(token: ElementTree.Element, declared_names: frozenset[st
 def _configuration_sites(
     configuration: ElementTree.Element, main_file: str | None, index: LineIndex
 ) -> Iterator[OperatorSite]:
-    declared_names = frozenset(
-        name for variable in configuration.iter("var") if (name := variable.get("nameToken")) is not None
-    )
-    for token in configuration.iter("token"):
+    variables = configuration.iter("var")  # pragma: no mutate: no other element of a dump has a `nameToken`
+    declared_names = frozenset(name for variable in variables if (name := variable.get("nameToken")) is not None)
+    elements = configuration.iter("token")  # pragma: no mutate: no other element of a dump has operands
+    tokens = {token.get("id"): token for token in elements}
+    for token in tokens.values():
         if not _is_in_main_file(token, main_file) or not _is_binary_operator(token, declared_names):
             continue
+        if not _compiles_when_replaced(token, tokens):
+            continue
         line, column = int(token.get("linenr", "0")), int(token.get("column", "0"))
-        site = index.site_at_byte_column(token.get("str", ""), line, column)
+        site = index.site_at_byte_column(token.attrib["str"], line, column)
         if site is not None:
             yield site
 
@@ -121,7 +173,9 @@ def sites_from_dump(dump: str, source: str) -> list[OperatorSite]:
         for configuration in root.iter("dump")
         for site in _configuration_sites(configuration, main_file, index)
     }
-    return [sites[offset] for offset in sorted(sites)]
+    # A pointer or a reference to a type that a header declares is an operator for cppcheck, which reads no header.
+    in_expressions = {site.offset for site in lexer_engine.operator_sites(source)}
+    return [site for offset, site in sorted(sites.items()) if site.text not in DECLARATORS or offset in in_expressions]
 
 
 def operator_sites(source: str) -> list[OperatorSite]:

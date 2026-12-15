@@ -107,9 +107,11 @@ SINGLE_TEST_STATES = [
     (11, "lcr", "||", "survived"),
     (13, "aor", "/", "killed_by_sanitizer"),
     (15, "aor", "-", "ignored"),
-    # The difference of two pointers: their sum is no valid code, which no engine can know without their types.
+    # The difference of two pointers: their sum is no valid code, which an engine cannot know without their types.
     (19, "aor", "+", "compile_error"),
 ]
+# cppcheck has those types, so its engine leaves the difference alone.
+TYPED_SINGLE_TEST_STATES = SINGLE_TEST_STATES[:-1]
 
 
 RECOGNISER_HEADER = "[[nodiscard]] bool is_identifier_start(char c);\n"
@@ -373,7 +375,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual((self.root / "src" / "sample.cpp").read_bytes(), self.original_source)
         self.assertTrue((self.report_dir / "events.jsonl").is_file())
 
-    def assert_engine_skips_declarators(self, engine: str) -> None:
+    def assert_engine_skips_declarators(self, engine: str, states: list[tuple[int, str, str, str]]) -> None:
         configure_project(self.root, self.build_dir)
 
         exit_code, stdout, _ = run_cli(
@@ -389,15 +391,15 @@ class EndToEndTest(unittest.TestCase):
 
         self.assertEqual(exit_code, 0, stdout)
         self.assertIn(f"✓ mutation engine: {engine}", stdout)
-        self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES)
+        self.assertEqual(self.mutant_states(), states)
 
     @unittest.skipUnless(tree_sitter_engine.is_available(), "needs the tree-sitter and tree-sitter-cpp packages")
     def test_tree_sitter_engine(self) -> None:
-        self.assert_engine_skips_declarators("tree-sitter")
+        self.assert_engine_skips_declarators("tree-sitter", SINGLE_TEST_STATES)
 
     @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
     def test_cppcheck_engine(self) -> None:
-        self.assert_engine_skips_declarators("cppcheck")
+        self.assert_engine_skips_declarators("cppcheck", TYPED_SINGLE_TEST_STATES)
 
     def assert_test_code_is_not_mutated(self, engine: str) -> None:
         (self.root / "mutant_strain.toml").unlink()
