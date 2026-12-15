@@ -289,21 +289,28 @@ A `<<` or `>>` that writes to a stream or reads from one is no shift, and is lef
 the operands, so it is told by how the chain of operators is used: a string is one of its operands or a character
 follows a `<<`, as in `out << "total " << count << '.'`, or the chain is a statement of its own, as in `out << count;`,
 where a shift would do nothing. Stream output that is neither, as in `return out << count;`, stays a mutant that does
-not compile. [`operators`](#configuration) chooses the classes.
+not compile.
+
+An arithmetic operator beside a string literal is left alone as well: `"total " + name` joins two strings, and a
+string has no `-`, so the mutant would never compile. Between two names, as in `prefix + name`, only the types tell,
+and such a mutant stays one that does not compile.
+
+[`operators`](#configuration) chooses the classes.
 
 Three engines find the operators, and the choice does not change the outcome of a mutant, only which mutants there
 are:
 
 | Engine | Needs | Of the mutants that compile, it finds | Of its mutants, do not compile |
 | --- | --- | --- | --- |
-| `tree-sitter` | the `tree-sitter` extra | 99.9% | 3.7% |
-| `lexer` | nothing | 100% | 3.7% |
-| `cppcheck` | `cppcheck` on `PATH` | 85.8% | 3.3% |
+| `tree-sitter` | the `tree-sitter` extra | 99.9% | 3.0% |
+| `lexer` | nothing | 100% | 3.0% |
+| `cppcheck` | `cppcheck` on `PATH` | 85.8% | 2.6% |
 
 The figures are from [a comparison on five projects](https://github.com/cpp-best-practices/mutant_strain/issues/99);
 the lexer's second one is from the same mutants since it tells a declaration from an expression (it was 12.9%),
 those of `tree-sitter` since it asks the lexer where its tree shows a guess (they were 99.6% and 3.8%), and those of
-`cppcheck` since it reads the types in its dump and asks the lexer where it has none (they were 81.6% and 5.7%). They
+`cppcheck` since it reads the types in its dump and asks the lexer where it has none (they were 81.6% and 5.7%).
+Leaving the arithmetic on string literals alone took 37 mutants that do not compile from each engine. The figures
 are for `ror`, `lcr`, `aor` and `asr`. Of the 1,164 mutants of `bor`, `sor` and `bsr` on executed lines of the same
 projects, 17 do not compile (1.5%), with either of the first two engines: a class that has `<<=` and no `>>=`, a
 shift that overflows in a constant expression, and stream output that is told by neither sign above.
