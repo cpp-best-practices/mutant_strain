@@ -1,5 +1,6 @@
 import subprocess
 import unittest
+from html import escape
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest import mock
@@ -139,6 +140,26 @@ class TreeSitterEngineTest(EngineCases, unittest.TestCase):
 class CppcheckEngineTest(EngineCases, unittest.TestCase):
     engine = Engine.CPPCHECK
 
+    def test_a_pointer_to_a_type_that_a_header_declares_is_no_product(self) -> None:
+        source = (
+            '#include "tinyxml2.h"\n'
+            "void XMLNode::Swap(StrPair* other, StrPair& second) { (void)other; (void)second; }\n"
+            'const char* XMLUtil::writeBoolTrue = "true";\n'
+            "int twice(int a) { return a * 2; }\n"
+        )
+        self.assertEqual(self.summary(source), [(4, "*", "/")])
+
+    def test_an_operator_whose_replacement_the_types_rule_out_is_not_mutated(self) -> None:
+        source = (
+            "#include <string>\n"
+            "#include <vector>\n"
+            "std::string join(std::string a, const std::string& b) { a += b; return a + b; }\n"
+            "long span(const char* first, const char* last) { return last - first; }\n"
+            "long count(const std::vector<int>& v) { return v.end() - v.begin(); }\n"
+            "int sum(int a, int b) { a += b; return a - b; }\n"
+        )
+        self.assertEqual(self.summary(source), [(6, "+=", "-="), (6, "-", "+")])
+
     def test_a_source_cppcheck_cannot_parse_is_an_error(self) -> None:
         source = "int g(int a, int b) { return a * b; }\nint f(int a) { LOG_DEBUG(a) return a + 1; }\n"
         with self.assertRaisesRegex(EngineError, "unknownMacro"):
@@ -183,7 +204,8 @@ DUMP = """<?xml version="1.0"?>
 </dump>
 </dumps>
 """
-DUMP_SOURCE = "int f(Foo *p);\nint x = a+-b + ADD(a) < c;\nb == c;\n"
+# The lexer reads a product in the first line: only what cppcheck says of `p`, that it is declared there, rules it out.
+DUMP_SOURCE = "y = r(Foo *p);\nint x = a+-b + ADD(a) < c;\nb == c;\n"
 
 
 class CppcheckDumpTest(unittest.TestCase):
@@ -197,11 +219,118 @@ class CppcheckDumpTest(unittest.TestCase):
             ],
         )
 
+    def test_an_operator_that_nothing_replaces_is_no_site(self) -> None:
+        dump = one_configuration('id="1" column="3" str="=" astOperand1="8" astOperand2="9"')
+        self.assertEqual(cppcheck_engine.sites_from_dump(dump, "a = b;"), [])
+
+    def test_a_token_without_a_place_is_dropped(self) -> None:
+        operator = 'id="1" str="+" astOperand1="8" astOperand2="9"'
+        for dump in (one_configuration(operator), one_configuration(f'column="3" {operator}').replace(LINE_1, "")):
+            with self.subTest(dump=dump):
+                self.assertEqual(cppcheck_engine.sites_from_dump(dump, "a + b;"), [])
+
+    def test_a_dump_that_cannot_be_read_is_an_error(self) -> None:
+        with self.assertRaisesRegex(EngineError, "^cannot read the cppcheck dump: unclosed token: line 1, column 0$"):
+            cppcheck_engine.sites_from_dump("<dumps", "a + b;")
+
     def test_tokens_that_do_not_match_the_source_are_dropped(self) -> None:
         self.assertEqual(
             cppcheck_engine.sites_from_dump(DUMP, DUMP_SOURCE.replace("==", "!=")),
             [OperatorSite("+", 2, 10, DUMP_SOURCE.index("+")), OperatorSite("<", 2, 23, DUMP_SOURCE.index("<"))],
         )
+
+
+LINE_1 = 'linenr="1" '
+
+
+def one_configuration(*tokens: str) -> str:
+    """The dump of a source that has one configuration, from the attributes of each of its tokens."""
+    lines = "".join(f'    <token fileIndex="0" {LINE_1}{attributes}/>\n' for attributes in tokens)
+    return f'<dumps>\n<dump cfg="">\n  <tokenlist>\n{lines}  </tokenlist>\n</dump>\n</dumps>\n'
+
+
+CHAR_POINTER = 'valueType-type="char" valueType-pointer="1"'
+DIFFERENCE = 'valueType-type="int" valueType-originalTypeName="ptrdiff_t"'
+CONTAINER = 'valueType-type="container"'
+ITERATOR = 'valueType-type="iterator"'
+INT = 'valueType-type="int"'
+
+
+class CppcheckTypesTest(unittest.TestCase):
+    """The types in the dump rule out the operators whose replacement cannot compile."""
+
+    def sites(self, source: str, left: str, operator: str, right: str) -> list[str]:
+        """The sites of `left operator right`, each side and the operator given with the types cppcheck found."""
+        text, _, own = operator.partition(" ")
+        column = source.index(f" {text} ") + 2
+        dump = one_configuration(
+            f'id="1" column="1" str="a" {left}',
+            f'id="2" column="{column}" str="{escape(text)}" astOperand1="1" astOperand2="3" {own}',
+            f'id="3" column="{column + len(text) + 1}" str="b" {right}',
+        )
+        return [site.text for site in cppcheck_engine.sites_from_dump(dump, source)]
+
+    def test_the_difference_of_two_pointers_is_no_site_because_their_sum_does_not_compile(self) -> None:
+        self.assertEqual(self.sites("a - b;", CHAR_POINTER, f"- {DIFFERENCE}", CHAR_POINTER), [])
+
+    def test_the_difference_of_two_pointers_to_a_type_that_no_header_was_read_for_is_no_site(self) -> None:
+        self.assertEqual(self.sites("a - b;", "", f"- {DIFFERENCE}", ""), [])
+
+    def test_a_difference_that_has_its_type_from_an_operand_is_a_site(self) -> None:
+        for left, right in ((DIFFERENCE, INT), (INT, DIFFERENCE), (INT, 'valueType-originalTypeName="std::ptrdiff_t"')):
+            with self.subTest(left=left, right=right):
+                self.assertEqual(self.sites("a - b;", left, f"- {DIFFERENCE}", right), ["-"])
+
+    def test_a_sum_that_is_a_ptrdiff_t_is_a_site(self) -> None:
+        self.assertEqual(self.sites("a + b;", "", f"+ {DIFFERENCE}", ""), ["+"])
+
+    def test_the_difference_of_two_iterators_is_no_site(self) -> None:
+        self.assertEqual(self.sites("a - b;", ITERATOR, "-", ITERATOR), [])
+
+    def test_an_iterator_that_is_moved_by_a_number_is_a_site(self) -> None:
+        self.assertEqual(self.sites("a - b;", ITERATOR, f"- {ITERATOR}", INT), ["-"])
+        self.assertEqual(self.sites("a + b;", ITERATOR, f"+ {ITERATOR}", ITERATOR), ["+"])
+
+    def test_arithmetic_with_a_container_is_no_site_because_a_string_has_no_difference(self) -> None:
+        for source, left, right in (
+            ("a + b;", CONTAINER, CONTAINER),
+            ("a + b;", CHAR_POINTER, CONTAINER),
+            ("a += b;", CONTAINER, 'valueType-type="char"'),
+        ):
+            with self.subTest(source=source, left=left):
+                operator = source.split()[1]
+                self.assertEqual(self.sites(source, left, f"{operator} {CONTAINER}", right), [])
+
+    def test_a_comparison_of_containers_is_a_site(self) -> None:
+        self.assertEqual(self.sites("a == b;", CONTAINER, '== valueType-type="bool"', CONTAINER), ["=="])
+        self.assertEqual(self.sites("a < b;", CONTAINER, '< valueType-type="bool"', CONTAINER), ["<"])
+
+    def test_the_operators_after_one_that_the_types_rule_out_are_read(self) -> None:
+        dump = one_configuration(
+            f'id="1" column="3" str="-" astOperand1="8" astOperand2="9" {DIFFERENCE}',
+            'id="2" column="10" str="+" astOperand1="8" astOperand2="9"',
+        )
+        self.assertEqual([site.text for site in cppcheck_engine.sites_from_dump(dump, "a - b; c + d;")], ["+"])
+
+    def test_an_operand_that_the_dump_does_not_hold_says_nothing(self) -> None:
+        for own, sites in (("", ["-"]), (DIFFERENCE, []), (CONTAINER, ["-"])):
+            with self.subTest(own=own):
+                dump = one_configuration(f'id="2" column="3" str="-" astOperand1="8" astOperand2="9" {own}')
+                self.assertEqual([site.text for site in cppcheck_engine.sites_from_dump(dump, "a - b;")], sites)
+
+
+class CppcheckDeclaratorTest(unittest.TestCase):
+    """cppcheck reads a source without its headers, so a pointer to a type of theirs is a product for it."""
+
+    def test_a_declarator_by_where_it_stands_is_no_site(self) -> None:
+        source = "void swap(StrPair* other, StrPair& second, StrPair&& third) { use(other * 2, flag & 1, a && b); }"
+        operators = [
+            f'id="{index}" column="{column + 1}" str="{escape(source[column : column + length])}" '
+            'astOperand1="98" astOperand2="99"'
+            for index, (column, length) in enumerate([(17, 1), (33, 1), (50, 2), (72, 1), (82, 1), (89, 2)])
+        ]
+        sites = cppcheck_engine.sites_from_dump(one_configuration(*operators), source)
+        self.assertEqual([f"{site.column} {site.text}" for site in sites], ["73 *", "83 &", "90 &&"])
 
 
 CPPCHECK_STDERR = (

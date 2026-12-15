@@ -298,17 +298,19 @@ are:
 | --- | --- | --- | --- |
 | `tree-sitter` | the `tree-sitter` extra | 99.9% | 3.7% |
 | `lexer` | nothing | 100% | 3.7% |
-| `cppcheck` | `cppcheck` on `PATH` | 81.6% | 5.7% |
+| `cppcheck` | `cppcheck` on `PATH` | 81.6% | 3.5% |
 
 The figures are from [a comparison on five projects](https://github.com/cpp-best-practices/mutant_strain/issues/99);
-the lexer's second one is from the same mutants since it tells a declaration from an expression (it was 12.9%), and
-those of `tree-sitter` since it asks the lexer where its tree shows a guess (they were 99.6% and 3.8%). They are for
-`ror`, `lcr`, `aor` and `asr`. Of the 1,164 mutants of `bor`, `sor` and `bsr` on executed lines of the same projects,
-17 do not compile (1.5%), with either engine: a class that has `<<=` and no `>>=`, a shift that overflows in a constant
-expression, and stream output that is told by neither sign above.
+the lexer's second one is from the same mutants since it tells a declaration from an expression (it was 12.9%),
+those of `tree-sitter` since it asks the lexer where its tree shows a guess (they were 99.6% and 3.8%), and the
+second one of `cppcheck` since it reads the types in its dump (it was 5.7%). They are for `ror`, `lcr`, `aor` and
+`asr`. Of the 1,164 mutants of `bor`, `sor` and `bsr` on executed lines of the same projects, 17 do not compile
+(1.5%), with either of the first two engines: a class that has `<<=` and no `>>=`, a shift that overflows in a
+constant expression, and stream output that is told by neither sign above.
 `--engine auto` takes `tree-sitter` when it is installed and the `lexer` otherwise. `cppcheck` is for those who ask for
-it: it stops the run at a file it cannot parse, which was a third of the files of ten projects. None of the engines
-resolves types, so some mutants are not valid code: those are `compile_error`, and outside the score.
+it: it stops the run at a file it cannot parse, which was a third of the files of ten projects. `tree-sitter` and the
+lexer resolve no types, and `cppcheck` reads a source without the headers of its project, so some mutants are not
+valid code: those are `compile_error`, and outside the score.
 
 The lexer has no parse tree, so it reads `Node* next` and `Node& next` as declarations by where they stand: at
 namespace or class scope, in the parameters of a function, of a lambda or of a `catch` clause, after `const` or
@@ -320,6 +322,11 @@ guesses as well. Where the tree shows a guess, the lexer is asked: for a token t
 `a < b && c > -d`, which reads as a template `a` with the argument `b && c`, for a constructor after a macro,
 which reads as a bit-field, and for an expression with a part that the parser could not place, as the parameters of a
 constructor are when its class is named after a macro.
+
+`cppcheck` is the one engine with types: those of the standard library and of the file it reads. It leaves alone the
+difference of two pointers or of two iterators, whose sum does not compile, and arithmetic on a string or another
+container. It reads no header of the project, so a pointer or a reference to a type of theirs is an operator for it,
+and the lexer is asked about every `*`, `&` and `&&` it finds.
 
 `constexpr` and `consteval` functions that only the compiler evaluates run no line, so no test "executes" them.
 mutant_strain finds them in the files the test programs are compiled from, lists their lines as not mutated, and mutates
@@ -557,8 +564,8 @@ mutant was generated.
 - Builds run one at a time. `-j` only runs the tests of one mutant in parallel.
 - Only the operators in [What is mutated](#what-is-mutated) are mutated: no `++` or `--`, no unary operators, no
   constants, no statements.
-- The engines do not resolve types, so part of the mutants does not compile; they cost a compile each and are reported
-  as `compile_error`.
+- The engines know few types or none, so part of the mutants does not compile; they cost a compile each and are
+  reported as `compile_error`.
 - Code vendored into the source tree is mutated like the project's own unless `exclude` names it. mutant_strain warns
   only when the name of a folder gives it away.
 - Coverage is read with gcov only: Clang's source-based coverage is not read, and MSVC is not supported.
