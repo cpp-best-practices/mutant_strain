@@ -245,9 +245,14 @@ def is_operator(tokens: Sequence[Token], index: int, *texts: str) -> bool:
     return 0 <= index < len(tokens) and tokens[index].kind is TokenKind.OPERATOR and tokens[index].text in texts
 
 
+def is_identifier(tokens: Sequence[Token], index: int) -> bool:
+    """Whether `tokens[index]` is there and is an identifier, a keyword or not."""
+    return 0 <= index < len(tokens) and tokens[index].kind is TokenKind.IDENTIFIER
+
+
 def is_name(tokens: Sequence[Token], index: int, *names: str) -> bool:
     """Whether `tokens[index]` is there and is one of the identifiers `names`, keywords among them."""
-    return 0 <= index < len(tokens) and tokens[index].kind is TokenKind.IDENTIFIER and tokens[index].text in names
+    return is_identifier(tokens, index) and tokens[index].text in names
 
 
 OPENING_BRACKETS = frozenset({"(", "[", "{"})

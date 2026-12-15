@@ -100,7 +100,9 @@ class _Reading:
         operator, arguments = _operator_of(node), _logical_arguments(node)
         if operator is not None:
             self.operators.append(operator)
-            if in_bit_field or _ends_with_logical_arguments(operator.prev_sibling):
+            # An expression that holds what the parser could not place may be no expression: the parameters of a
+            # constructor are operands with an error in them when its class reads as a function.
+            if in_bit_field or node.has_error or _ends_with_logical_arguments(operator.prev_sibling):
                 self.doubted.add(operator.start_byte)
         if node.type == "ERROR":
             self.unplaced += [

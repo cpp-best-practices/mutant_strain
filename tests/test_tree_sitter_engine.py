@@ -46,6 +46,15 @@ INSIDE = "bool inside(double value, double inf) { return value < inf && value > 
 BETWEEN = "bool between(double low, double value, double high) { return low < value && value > -high; }\n"
 
 
+CLASS_AFTER_A_MACRO = """class API Exception : public std::runtime_error {
+ public:
+  Exception(const Mark& mark_, const std::string& msg_)
+      : std::runtime_error(build_what(mark_, msg_)), mark(mark_), msg(msg_) {}
+  int low() const { return mark.line & 0xff; }
+};
+"""
+
+
 def sites(source: str) -> list[str]:
     return [f"{site.line}:{site.column} {site.text}" for site in tree_sitter_engine.operator_sites(source)]
 
@@ -160,3 +169,14 @@ class BitFieldTest(unittest.TestCase):
 
     def test_the_width_of_a_bit_field_keeps_its_operator(self) -> None:
         self.assertEqual(sites("struct S { unsigned a : 4 + 4; };\n"), ["1:27 +"])
+
+
+@unittest.skipUnless(tree_sitter_engine.is_available(), "needs the tree-sitter and tree-sitter-cpp packages")
+class DamagedExpressionTest(unittest.TestCase):
+    """A class named after a macro reads as a function: its constructors are calls, their parameters expressions."""
+
+    def test_a_reference_parameter_that_reads_as_an_operand_with_an_error_in_it_is_no_site(self) -> None:
+        self.assertEqual(sites(CLASS_AFTER_A_MACRO), ["5:38 &"])
+
+    def test_an_operator_with_an_error_in_an_operand_is_a_site_when_the_lexer_reads_it_as_well(self) -> None:
+        self.assertEqual(sites("int f(int a, int b) { return (a & b) + g(1 2); }\n"), ["1:33 &", "1:38 +"])

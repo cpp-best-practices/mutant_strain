@@ -43,7 +43,12 @@ OR_TO_AND = Family("or-to-and", "turn `||` into `&&`", "add an input that satisf
 ARITHMETIC = Family(
     "arithmetic", "change an arithmetic operator", "assert the computed values, not just that there are results"
 )
-FAMILIES = (BOUNDARY, NEGATION, EQUALITY, AND_TO_OR, OR_TO_AND, ARITHMETIC)
+BITWISE = Family(
+    "bitwise",
+    "change a bitwise or shift operator",
+    "assert the resulting bits, with operands for which the two operators give different ones",
+)
+FAMILIES = (BOUNDARY, NEGATION, EQUALITY, AND_TO_OR, OR_TO_AND, ARITHMETIC, BITWISE)
 
 BOUNDARY_CHANGES = frozenset({("<", "<="), ("<=", "<"), (">", ">="), (">=", ">")})
 NEGATION_CHANGES = frozenset({("<", ">="), (">=", "<"), (">", "<="), ("<=", ">")})
@@ -66,7 +71,7 @@ def family_of(entry: CombinedResult) -> Family | None:
         return OR_TO_AND
     if entry.mutant.operator in ("aor", "asr"):
         return ARITHMETIC
-    return None
+    return BITWISE if entry.mutant.operator in ("bor", "sor", "bsr") else None
 
 
 def file_name(file: str) -> str:

@@ -676,7 +676,9 @@ class Runner:
         compile_time = self.compile_time_lines(source)
         if self.options.compile_time:
             lines |= compile_time
-        return mutants_at(source.relative, self.sites_for(source), lines, self.options.max_per_line)
+        return mutants_at(
+            source.relative, self.sites_for(source), lines, self.options.max_per_line, self.config.operators
+        )
 
     def not_mutated_at_compile_time(self) -> list[tuple[str, int]]:
         """The compile-time only lines no selected test executes, unless --compile-time mutated them."""

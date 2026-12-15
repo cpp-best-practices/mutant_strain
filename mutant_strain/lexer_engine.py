@@ -11,7 +11,7 @@ from .lexer import Token, TokenKind, branch_points, compiled, is_name, is_operat
 from .operator_sites import OperatorSite
 from .replacements import REPLACEMENTS
 
-BINARY_ONLY = frozenset({"+", "-", "*", "/", "%"})
+BINARY_ONLY = frozenset({"+", "-", "*", "/", "%", "&"})
 # How many template argument lists each bracket opens, or with a minus closes.
 BRACKET_DEPTH = {"<": 1, ">": -1, ">>": -2}
 TEMPLATE_BRACKETS = frozenset(BRACKET_DEPTH)
@@ -67,6 +67,12 @@ def _is_operand_end(token: Token) -> bool:
     return token.kind is not TokenKind.COMMENT
 
 
+def _ends_an_operand(tokens: Sequence[Token], index: int) -> bool:
+    """Whether a binary operator can follow `tokens[index]`; after a cast to a pointer, `(T *)`, comes its operand."""
+    is_pointer_cast = is_operator(tokens, index, ")") and is_operator(tokens, index - 1, "*")
+    return _is_operand_end(tokens[index]) and not is_pointer_cast
+
+
 def _closing_bracket(tokens: Sequence[Token], opening: int) -> int | None:
     depth = 0
     for index in range(opening, len(tokens)):
@@ -103,7 +109,7 @@ def _brackets_of_template_arguments(tokens: Sequence[Token], opening: int) -> li
     return [opening]
 
 
-def _template_bracket_indices(tokens: Sequence[Token]) -> set[int]:
+def template_bracket_indices(tokens: Sequence[Token]) -> set[int]:
     brackets: set[int] = set()
     for index, token in enumerate(tokens):
         if token.text != "<" or index == 0 or index in brackets:
@@ -124,7 +130,7 @@ def _template_bracket_indices(tokens: Sequence[Token]) -> set[int]:
 
 def _mutable_tokens(tokens: Sequence[Token], branches: Mapping[int, Sequence[str]]) -> Iterator[Token]:
     """The operators among `tokens`, the compiled tokens of a source, that stand between two operands."""
-    template_brackets = frozenset(_template_bracket_indices(tokens))
+    template_brackets = frozenset(template_bracket_indices(tokens))
     not_operators = template_brackets | declarator_indices(tokens, template_brackets, branches)
     for index, token in enumerate(tokens):
         if token.kind is not TokenKind.OPERATOR or token.text not in REPLACEMENTS or index in not_operators:
@@ -137,7 +143,7 @@ def _has_operands(tokens: Sequence[Token], index: int) -> bool:
     """Whether the operator `tokens[index]` stands after what can end an operand and before what can start one."""
     if index == 0 or is_name(tokens, index - 1, *NON_OPERAND_KEYWORDS):
         return False
-    if tokens[index].text in BINARY_ONLY and not _is_operand_end(tokens[index - 1]):
+    if tokens[index].text in BINARY_ONLY and not _ends_an_operand(tokens, index - 1):
         return False
     # An operator that is an argument of its own, as in `CHECK_OP(a, b, <)`, is one a macro puts between operands.
     is_an_argument = is_operator(tokens, index - 1, "(") or is_operator(tokens, index - 1, ",")
