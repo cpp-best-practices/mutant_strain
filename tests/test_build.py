@@ -518,6 +518,14 @@ class BuildStepsTest(unittest.TestCase):
         self.assertIn("SAID_TO_THE_BUILD=set for the build", lines)
         self.assertTrue(any(line.startswith("PATH=") for line in lines), lines)
 
+    def test_the_steps_of_a_build_do_not_see_the_debug_servers_of_the_shell(self) -> None:
+        # A step may run tests, and a sanitizer's symbolizer asks those servers before it finishes a report.
+        for environ in (None, {"SAID_TO_THE_BUILD": "set for the build"}):
+            with self.subTest(environ=environ), mock.patch.dict(os.environ, {"DEBUGINFOD_URLS": "https://x.example"}):
+                lines = self.lines_of_a_build("environment", environ=environ)
+                self.assertFalse([line for line in lines if line.startswith("DEBUGINFOD_URLS=")])
+                self.assertTrue(any(line.startswith("PATH=") for line in lines), lines)
+
     def test_a_line_a_step_prints_arrives_whole_but_for_the_end_of_the_line(self) -> None:
         lines = self.lines_of_a_build('echo "ends in two spaces  "', 'echo "ends in an X"')
         self.assertIn("ends in two spaces  ", lines)

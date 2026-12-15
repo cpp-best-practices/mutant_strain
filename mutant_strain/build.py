@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from . import NAME
+from .ctest import offline
 
 # Flags that write files; each is followed by its argument unless it is attached (`-MFdeps.d`).
 OUTPUT_FLAGS_WITH_ARGUMENT = frozenset({"-o", "-MF", "-MT", "-MQ"})
@@ -194,7 +195,7 @@ def build(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         errors="replace",  # which also makes the output text
-        env=None if environ is None else {**os.environ, **environ},
+        env={**offline(os.environ), **(environ or {})},
     ) as process:
         try:
             for line in process.stdout or ():
