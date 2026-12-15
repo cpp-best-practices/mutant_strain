@@ -157,6 +157,16 @@ unsigned shifted(unsigned value, unsigned count)
   return (value << count) + 1u;
 }
 """
+# Bits that are packed, masked and flipped: one operator of each of the classes `sor`, `bor` and `bsr`.
+PACKED_BITS = """
+unsigned pack(unsigned high, unsigned low)
+{
+  unsigned word = high << 8;
+  word = word | (low & 0xffu);
+  word ^= 0x8000u;
+  return word;
+}
+"""
 # What a test program keeps beside its sources: code that checks, which no target lists as a source.
 CHECKS_HEADER = """#ifndef CHECKS_HPP
 #define CHECKS_HPP
@@ -772,15 +782,53 @@ class EndToEndTest(unittest.TestCase):
         self.assertRegex(stdout, r"ignored +src/sample\.cpp:22:\d+ .* inside a call that an arid pattern matches")
         self.assertRegex(stdout, r"ignored +src/sample\.cpp:15:\d+ .* line suppressed by a mutate-off comment")
 
-    def use_an_assertion(self, settings: str = "") -> None:
+    def add_a_function(self, definition: str, declaration: str, check: str, settings: str = "") -> None:
+        """Adds a function to the sample project, with the `check` that its test returns 0 for."""
         source = self.root / "src" / "sample.cpp"
-        source.write_text(source.read_text() + ASSERTION)
+        source.write_text(source.read_text() + definition)
         header = self.root / "include" / "sample.hpp"
-        header.write_text(header.read_text().replace("#endif", "int checked(int value, int limit);\n#endif"))
+        header.write_text(header.read_text().replace("#endif", f"{declaration}\n#endif"))
         tests = self.root / "tests" / "sample_tests.cpp"
-        tests.write_text(tests.read_text().replace("  return 0;", "  return checked(1, 5) == 1 ? 0 : 1;"))
+        tests.write_text(tests.read_text().replace("  return 0;", f"  return {check} ? 0 : 1;"))
         (self.root / "mutant_strain.toml").write_text(f'exclude = ["tests/**"]\n{settings}')
         configure_project(self.root, self.build_dir)
+
+    def use_an_assertion(self, settings: str = "") -> None:
+        self.add_a_function(ASSERTION, "int checked(int value, int limit);", "checked(1, 5) == 1", settings)
+
+    def pack_bits(self, settings: str = "") -> None:
+        # The low byte has every bit set, so masking it and filling it give the same word.
+        check = "pack(0x12u, 0xffu) == 0x92ffu"
+        self.add_a_function(PACKED_BITS, "unsigned pack(unsigned high, unsigned low);", check, settings)
+
+    def test_bitwise_operators_shifts_and_their_assignments_are_mutated(self) -> None:
+        self.pack_bits()
+
+        exit_code, stdout, stderr = self.run_sample_tests("lexer")
+
+        self.assertEqual(exit_code, 0, stdout + stderr)
+        self.assertEqual(
+            self.mutant_states()[-4:],
+            [
+                (24, "sor", ">>", "killed"),
+                (25, "bor", "&", "killed"),
+                (25, "bor", "|", "survived"),
+                (26, "bsr", "&=", "killed"),
+            ],
+        )
+        self.assertIn(
+            "src/sample.cpp:25 `&` → `|` survived: add a test where `&` and `|` give different results", stdout
+        )
+
+    def test_the_operator_classes_of_the_settings_are_the_only_ones_mutated(self) -> None:
+        self.pack_bits('operators = ["ror", "bsr"]\n')
+
+        exit_code, stdout, stderr = self.run_sample_tests("lexer")
+
+        self.assertEqual(exit_code, 0, stdout + stderr)
+        states = self.mutant_states()
+        self.assertEqual({operator for _, operator, _, _ in states}, {"ror", "bsr"})
+        self.assertEqual(states[-1], (26, "bsr", "&=", "killed"))
 
     def test_the_mutants_in_an_assertion_are_tested_and_reported_apart(self) -> None:
         self.use_an_assertion()
@@ -819,20 +867,13 @@ class EndToEndTest(unittest.TestCase):
             self.assertNotIn(words, stdout)
 
     def test_the_check_of_a_sanitizer_is_no_branch_that_a_survivor_did_not_reach(self) -> None:
-        source = self.root / "src" / "sample.cpp"
-        source.write_text(source.read_text() + CHECKED_BY_A_SANITIZER)
-        header = self.root / "include" / "sample.hpp"
-        header.write_text(
-            header.read_text().replace("#endif", "unsigned shifted(unsigned value, unsigned count);\n#endif")
-        )
-        tests = self.root / "tests" / "sample_tests.cpp"
-        tests.write_text(tests.read_text().replace("  return 0;", "  return shifted(1u, 2u) != 0u ? 0 : 1;"))
-        configure_project(self.root, self.build_dir)
+        declaration = "unsigned shifted(unsigned value, unsigned count);"
+        self.add_a_function(CHECKED_BY_A_SANITIZER, declaration, "shifted(1u, 2u) != 0u")
 
         exit_code, stdout, stderr = self.run_sample_tests("lexer")
 
         self.assertEqual(exit_code, 0, stdout + stderr)
-        self.assertEqual(self.mutant_states()[-1], (24, "aor", "-", "survived"))
+        self.assertEqual(self.mutant_states()[-2:], [(24, "sor", ">>", "survived"), (24, "aor", "-", "survived")])
         # The line ran and holds no decision: its survivors need an assertion on the value, and no other input.
         self.assertIn("warning: survived [aor] `+` → `-` (not_detected)", stdout)
         # Whatever the line says of the other mutants of the function, the hint is that of the operator.

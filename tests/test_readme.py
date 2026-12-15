@@ -8,6 +8,7 @@ from pathlib import Path
 from types import ModuleType
 
 from mutant_strain.config import DEFAULT_ASSERTIONS, KNOWN_KEYS
+from mutant_strain.replacements import OPERATOR_CLASSES, REPLACEMENTS
 from mutant_strain.results import SCORED_STATES, MutantState
 from mutant_strain.safety_nets import DEFAULT_LEVELS, SafetyNet
 
@@ -79,6 +80,27 @@ class ResultStatesTest(unittest.TestCase):
         for state, cells in rows(section("## Result states")).items():
             with self.subTest(state=state):
                 self.assertEqual(cells[-1].startswith("Yes"), MutantState(state) in SCORED_STATES)
+
+
+class WhatIsMutatedTest(unittest.TestCase):
+    def test_the_table_lists_every_operator_under_its_class(self) -> None:
+        listed: dict[str, set[str]] = {}
+        for line in section("### What is mutated").splitlines():
+            cells = line.replace("\\|", "\N{BROKEN BAR}").split("|")
+            first = FIRST_CELL.match(line)
+            if first is not None and first.group(1) in OPERATOR_CLASSES:
+                operators = re.findall(r"`([^`]+)`", cells[2].replace("\N{BROKEN BAR}", "|"))
+                listed.setdefault(first.group(1), set()).update(operators)
+        expected: dict[str, set[str]] = {}
+        for operator, (operator_class, _) in REPLACEMENTS.items():
+            expected.setdefault(operator_class, set()).add(operator)
+
+        self.assertEqual(listed, expected)
+
+    def test_the_classes_it_names_for_the_operators_key_are_the_ones_there_are(self) -> None:
+        [paragraph] = [text for text in section("## Configuration").split("\n\n") if text.startswith("`operators`")]
+
+        self.assertEqual(tuple(re.findall(r"`([a-z]{3})`", paragraph)), OPERATOR_CLASSES)
 
 
 class SafetyNetsTest(unittest.TestCase):

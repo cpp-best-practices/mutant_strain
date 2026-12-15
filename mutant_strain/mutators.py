@@ -11,7 +11,8 @@ from dataclasses import dataclass, field
 from . import cppcheck_engine, lexer_engine, tree_sitter_engine
 from .lexer import Token, TokenKind, closing_bracket, compiled, is_operator, nesting_change, tokenize
 from .operator_sites import EngineError, OperatorSite, ParsingEngine
-from .replacements import REPLACEMENTS
+from .replacements import OPERATOR_CLASSES, REPLACEMENTS
+from .streams import SHIFTS, stream_operators
 
 MUTATE_OFF = "mutate-off"
 # A name, in a string that holds one letter for each token: see `_letter`.
@@ -74,11 +75,19 @@ def resolve_engine(requested: Engine) -> Engine:
     return requested
 
 
+def _shifts_only(source: str, sites: list[OperatorSite]) -> list[OperatorSite]:
+    """`sites` without the `<<` and `>>` that write to a stream or read from one: no engine tells those from shifts."""
+    if not any(site.text in SHIFTS for site in sites):
+        return sites
+    tokens = compiled(tokenize(source))
+    streams = stream_operators(tokens, lexer_engine.template_bracket_indices(tokens))
+    return [site for site in sites if site.offset not in streams]
+
+
 def operator_sites(engine: Engine, source: str) -> list[OperatorSite]:
     resolved = resolve_engine(engine)
-    if resolved is Engine.LEXER:
-        return lexer_engine.operator_sites(source)
-    return PARSING_ENGINES[resolved].operator_sites(source)
+    read = lexer_engine.operator_sites if resolved is Engine.LEXER else PARSING_ENGINES[resolved].operator_sites
+    return _shifts_only(source, read(source))
 
 
 def mutants_at(
@@ -86,13 +95,17 @@ def mutants_at(
     sites: Sequence[OperatorSite],
     lines: Collection[int] | None = None,
     max_per_line: int | None = None,
+    operators: Collection[str] = OPERATOR_CLASSES,
 ) -> list[Mutant]:
+    """The mutants of the `sites` on `lines` that belong to one of the classes `operators`."""
     mutants: list[Mutant] = []
     per_line: dict[int, int] = {}
     for site in sites:
         if site.text not in REPLACEMENTS or (lines is not None and site.line not in lines):
             continue
         operator, replacements = REPLACEMENTS[site.text]
+        if operator not in operators:
+            continue
         for replacement in replacements:
             if max_per_line is not None and per_line.get(site.line, 0) >= max_per_line:
                 break
@@ -107,8 +120,9 @@ def generate_mutants(
     lines: Collection[int] | None = None,
     max_per_line: int | None = None,
     engine: Engine = Engine.LEXER,
+    operators: Collection[str] = OPERATOR_CLASSES,
 ) -> list[Mutant]:
-    return mutants_at(file, operator_sites(engine, source), lines, max_per_line)
+    return mutants_at(file, operator_sites(engine, source), lines, max_per_line, operators)
 
 
 def describe_mutant(mutant: Mutant) -> str:

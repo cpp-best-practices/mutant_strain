@@ -14,7 +14,7 @@ import enum
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 
-from .lexer import Token, TokenKind, is_name, is_operator
+from .lexer import Token, TokenKind, is_identifier, is_name, is_operator
 
 DECLARATORS = frozenset({"*", "&", "&&"})
 # What a name declared in a statement or in a condition is followed by; a `(` after it would make it a call.
@@ -66,6 +66,12 @@ class _Group:
     initialized: bool = False
     # A namespace or a class is named, or the language of a linkage block.
     scoped: bool = False
+    # `const` or `volatile` was read: a type is being named, whatever the brackets hold otherwise.
+    qualified: bool = False
+    # The brackets are those of the captures of a lambda, not those of a subscript.
+    captures: bool = False
+    # The `:` after the parameters of a constructor was read: the initializers of its members follow.
+    members: bool = False
 
 
 def _declares_a_name(tokens: Sequence[Token], index: int) -> bool:
@@ -73,8 +79,7 @@ def _declares_a_name(tokens: Sequence[Token], index: int) -> bool:
     position = index + 1
     while is_operator(tokens, position, *DECLARATORS) or is_name(tokens, position, *QUALIFIERS):
         position += 1
-    is_named = position < len(tokens) and tokens[position].kind is TokenKind.IDENTIFIER
-    return is_named and is_operator(tokens, position + 1, *AFTER_A_DECLARED_NAME)
+    return is_identifier(tokens, position) and is_operator(tokens, position + 1, *AFTER_A_DECLARED_NAME)
 
 
 class _Layout:
@@ -87,6 +92,8 @@ class _Layout:
         # For each choice of the preprocessor that is still open, the groups that were open when it started.
         self.choices: list[list[_Group]] = []
         self.declarators: set[int] = set()
+        # Where the captures of a lambda end: the parentheses after them hold its parameters.
+        self.capture_ends: set[int] = set()
 
     def choose(self, point: str) -> None:
         """Every branch of a choice starts with the groups that were open before the choice."""
@@ -121,6 +128,10 @@ class _Layout:
     def read_name(self, name: str, group: _Group) -> None:
         if name in VALUE_KEYWORDS:
             group.computing = True
+        elif name in QUALIFIERS:
+            # No value starts with a qualifier, so a type does, even after a value among the arguments of a call.
+            group.computing = False  # pragma: no mutate: None, the mutant no test can tell apart, is as false
+            group.qualified = True
         elif name in SCOPE_KEYWORDS:
             # What was read before the keyword says nothing of the braces after it: parentheses before it are those
             # of a macro, not of a function that the braces could belong to.
@@ -153,15 +164,15 @@ class _Layout:
         elif text in (")", "]", "}"):
             self.close(index, text)
         elif text in DECLARATORS:
-            if not group.computing and self.declares(index, group.scope):
+            if not group.computing and self.declares(index, group):
                 self.declarators.add(index)
         elif text != "::":
             self.read_separator(index, text)
 
-    def declares(self, index: int, scope: Scope) -> bool:
-        if scope in (Scope.DECLARATIONS, Scope.PARAMETERS):
+    def declares(self, index: int, group: _Group) -> bool:
+        if group.scope in (Scope.DECLARATIONS, Scope.PARAMETERS) or group.qualified:
             return True
-        return scope is not Scope.VALUES and _declares_a_name(self.tokens, index)
+        return group.scope is not Scope.VALUES and _declares_a_name(self.tokens, index)
 
     def read_separator(self, index: int, text: str) -> None:
         """Whatever is neither a name nor a bracket nor a declarator: it ends a declaration, or the chance of one."""
@@ -178,6 +189,7 @@ class _Layout:
         else:
             group.computing = True
             group.initialized = group.initialized or text == "="
+            group.members = group.members or (text == ":" and group.scope is Scope.DECLARATIONS and group.called)
 
     def open(self, index: int, text: str, group: _Group) -> None:
         if text == "{":
@@ -187,22 +199,34 @@ class _Layout:
             group.called = True
         else:
             scope = Scope.VALUES
-        self.groups.append(_Group(scope))
+        self.groups.append(_Group(scope, captures=text == "[" and not self.ends_an_operand(index - 1)))
+
+    def ends_an_operand(self, index: int) -> bool:
+        """Whether `tokens[index]` ends what a subscript can follow: a name, a call or another subscript."""
+        if is_operator(self.tokens, index, ")", "]"):
+            return True
+        return is_identifier(self.tokens, index) and not is_name(self.tokens, index, *VALUE_KEYWORDS)
 
     def scope_of_parentheses(self, before: int, group: _Group) -> Scope:
         """What the parentheses hold that open after `tokens[before]`."""
         if is_name(self.tokens, before, *CONTROL_KEYWORDS):
             return Scope.CONDITION
+        if is_name(self.tokens, before, "catch") or before in self.capture_ends:
+            return Scope.PARAMETERS
         declares = group.scope in (Scope.DECLARATIONS, Scope.PARAMETERS) and not group.computing
         return Scope.PARAMETERS if declares and not is_name(self.tokens, before, *VALUE_PARENTHESES) else Scope.VALUES
 
     def scope_of_braces(self, before: int, group: _Group) -> Scope:
         """What the braces hold that open after `tokens[before]`."""
-        if group.scope is not Scope.DECLARATIONS:
-            return Scope.STATEMENTS if self.opens_a_block(before, group) else Scope.VALUES
         after_a_name = not group.called or is_operator(self.tokens, before, *TEMPLATE_END)
         if group.scoped and not group.initialized and after_a_name:
+            # A class, also one that a function body defines.
             return Scope.DECLARATIONS
+        if group.scope is not Scope.DECLARATIONS:
+            return Scope.STATEMENTS if self.opens_a_block(before, group) else Scope.VALUES
+        if group.members and not is_operator(self.tokens, before, ")", "}"):
+            # The braces after the name of a member hold its value; the body follows the last initializer.
+            return Scope.VALUES
         return Scope.STATEMENTS if group.called and not group.initialized else Scope.VALUES
 
     def opens_a_block(self, before: int, group: _Group) -> bool:
@@ -215,6 +239,8 @@ class _Layout:
         if len(self.groups) == 1:
             return
         closed = self.groups.pop()
+        if closed.captures:
+            self.capture_ends.add(index)
         if closed.scope is Scope.CONDITION:
             # The statement that the condition governs starts here: a `*` at its start dereferences.
             self.start_again()

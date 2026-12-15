@@ -355,8 +355,16 @@ class HintTest(unittest.TestCase):
         [entry] = combine([result(mutant, "t", MutantState.SURVIVED, SurvivorKind.NOT_DETECTED)])
         return entry
 
-    def test_an_assignment_that_survives_asks_for_the_updated_value(self) -> None:
-        self.assertEqual(hint(self.survivor("asr", "+=", "-=")), "assert the updated value")
+    def test_an_assignment_that_survives_asks_for_the_updated_value_whatever_it_computes(self) -> None:
+        for operator, original, replacement in (("asr", "+=", "-="), ("bsr", "<<=", ">>="), ("bsr", "|=", "&=")):
+            with self.subTest(original=original):
+                self.assertEqual(hint(self.survivor(operator, original, replacement)), "assert the updated value")
+
+    def test_a_bitwise_operator_or_a_shift_that_survives_asks_for_a_test_that_tells_the_two_apart(self) -> None:
+        self.assertEqual(hint(self.survivor("bor", "&", "|")), "add a test where `&` and `|` give different results")
+        self.assertEqual(
+            hint(self.survivor("sor", "<<", ">>")), "add a test where `<<` and `>>` give different results"
+        )
 
 
 class SourceExcerptTest(unittest.TestCase):

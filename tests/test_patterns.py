@@ -50,6 +50,21 @@ class PatternsTest(unittest.TestCase):
             "since the tests check only what is accepted",
         )
 
+    def test_survivors_that_change_a_bitwise_or_shift_operator_are_one_pattern_of_their_file(self) -> None:
+        combined = [
+            entry("&", "|", "bor", offset=1),
+            entry("<<", ">>", "sor", offset=2),
+            entry("|=", "&=", "bsr", offset=3),
+            entry("+", "-", "aor", offset=4),
+        ]
+        [pattern] = find_patterns(combined)
+        self.assertEqual(
+            pattern.summary(),
+            "3 survivors change a bitwise or shift operator in parser.cpp: assert the resulting bits, with operands "
+            "for which the two operators give different ones",
+        )
+        self.assertEqual(pattern.family.kind, "bitwise")
+
     def test_each_survivor_is_in_one_primary_pattern_at_most(self) -> None:
         combined = [
             entry(original, replacement, offset=index)
@@ -128,6 +143,11 @@ class PatternsTest(unittest.TestCase):
                 "mutants": [item.mutant.id for item in combined],
             },
         )
+
+    def test_survivors_of_a_class_that_no_kind_of_change_describes_are_no_pattern(self) -> None:
+        # Every class of today has its kind; one that is added later is not taken for another one.
+        combined = [entry("++", "--", "uoi", offset=1), entry("++", "--", "uoi", offset=2)]
+        self.assertEqual(find_patterns(combined), [])
 
     def test_a_single_survivor_is_not_a_pattern(self) -> None:
         self.assertEqual(pattern_lines([entry("&&", "||", "lcr", function=None)]), [])

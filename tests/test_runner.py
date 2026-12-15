@@ -796,6 +796,39 @@ class BannerTest(unittest.TestCase):
         )
 
 
+class MutantsForTest(unittest.TestCase):
+    def test_the_mutants_of_a_source_are_of_the_classes_the_project_asks_for(self) -> None:
+        runner = object.__new__(Runner)
+        runner.engine = Engine.LEXER
+        runner.options = RunOptions(Path("/work/build"))
+        runner.config = Config(operators=("bor",))
+        runner.since = None
+        runner.sites = {}
+        runner.compile_time_candidates = {}
+        runner.runtime_lines = {}
+        coverage = FileCoverage({1: LineCoverage(1, 0, 0)})
+        source = SourceFile(Path("/work/src/a.cpp"), "src/a.cpp", "int f(int a) { return a + 1 & 3; }", coverage)
+
+        self.assertEqual([mutant.replacement for mutant in runner.mutants_for(source)], ["|"])
+
+    def test_the_mutants_of_a_line_are_no_more_than_the_run_allows(self) -> None:
+        runner = object.__new__(Runner)
+        runner.engine = Engine.LEXER
+        runner.options = RunOptions(Path("/work/build"), max_per_line=1)
+        runner.config = Config()
+        runner.since = None
+        runner.sites = {}
+        runner.compile_time_candidates = {}
+        runner.runtime_lines = {}
+        coverage = FileCoverage({1: LineCoverage(1, 0, 0), 2: LineCoverage(1, 0, 0)})
+        text = "int f(int a) { return a + 1 & 3; }\nint g(int a) { return a - 1; }\n"
+        source = SourceFile(Path("/work/src/a.cpp"), "src/a.cpp", text, coverage)
+
+        self.assertEqual(
+            [(mutant.line, mutant.replacement) for mutant in runner.mutants_for(source)], [(1, "-"), (2, "+")]
+        )
+
+
 class FindSitesTest(unittest.TestCase):
     def setUp(self) -> None:
         self.runner = object.__new__(Runner)

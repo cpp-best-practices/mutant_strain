@@ -36,6 +36,52 @@ class EngineCases(EngineCasesBase):
     def test_compound_assignments_are_mutated(self) -> None:
         self.assertEqual(self.summary("void f(int a) {\n  a += 1;\n  a /= 2;\n}\n"), [(2, "+=", "-="), (3, "/=", "*=")])
 
+    def test_bitwise_operators_and_shifts_are_mutated(self) -> None:
+        source = "unsigned f(unsigned a, unsigned b) {\n  return ((a & b) | (a ^ b)) + (a << 2) + (b >> 1);\n}\n"
+        self.assertEqual(
+            self.summary(source),
+            [
+                (2, "&", "|"),
+                (2, "|", "&"),
+                (2, "^", "&"),
+                (2, "+", "-"),
+                (2, "<<", ">>"),
+                (2, "+", "-"),
+                (2, ">>", "<<"),
+            ],
+        )
+
+    def test_bitwise_and_shift_assignments_are_mutated(self) -> None:
+        source = (
+            "void f(unsigned a, unsigned b) {\n  a &= b;\n  a |= b;\n  a ^= b;\n  a <<= 2;\n  a >>= 1;\n  a %= b;\n}\n"
+        )
+        self.assertEqual(
+            self.summary(source),
+            [(2, "&=", "|="), (3, "|=", "&="), (4, "^=", "&="), (5, "<<=", ">>="), (6, ">>=", "<<="), (7, "%=", "*=")],
+        )
+
+    def test_the_address_of_a_value_and_a_reference_are_not_mutated(self) -> None:
+        source = (
+            "int g(const int& value, int* out);\n"
+            "int f(int a) {\n"
+            "  int& r = a;\n"
+            "  int* p = &a;\n"
+            "  return g(r, &a) + *p;\n"
+            "}\n"
+        )
+        self.assertEqual(self.summary(source), [(5, "+", "-")])
+
+    def test_what_is_written_to_a_stream_or_read_from_one_is_not_shifted(self) -> None:
+        source = (
+            "#include <iostream>\n"
+            "void f(int a, int b) {\n"
+            '  std::cout << "a: " << a << std::endl;\n'
+            "  std::cin >> a >> b;\n"
+            "  int c = a << b;\n"
+            "}\n"
+        )
+        self.assertEqual(self.summary(source), [(5, "<<", ">>")])
+
     def test_unary_operators_are_not_mutated(self) -> None:
         self.assertEqual(self.summary("int f(int x, int *p) {\n  return -x + *p;\n}\n"), [(2, "+", "-")])
 
@@ -288,9 +334,17 @@ class ResolveEngineTest(unittest.TestCase):
         self.available(cppcheck=True, tree_sitter=True)
         for engine in (Engine.CPPCHECK, Engine.TREE_SITTER):
             parser = mock.Mock()
+            parser.operator_sites.return_value = [OperatorSite("<", 1, 3, 2)]
             with self.subTest(engine=engine), mock.patch.dict(mutators.PARSING_ENGINES, {engine: parser}):
-                self.assertIs(operator_sites(engine, "a < b"), parser.operator_sites.return_value)
+                self.assertEqual(operator_sites(engine, "a < b"), [OperatorSite("<", 1, 3, 2)])
                 parser.operator_sites.assert_called_once_with("a < b")
+
+    def test_what_an_engine_that_parses_takes_for_a_shift_is_left_out_when_it_writes_to_a_stream(self) -> None:
+        self.available(cppcheck=True, tree_sitter=True)
+        parser = mock.Mock()
+        parser.operator_sites.return_value = [OperatorSite("<<", 1, 5, 4), OperatorSite("+", 1, 10, 9)]
+        with mock.patch.dict(mutators.PARSING_ENGINES, {Engine.TREE_SITTER: parser}):
+            self.assertEqual(operator_sites(Engine.TREE_SITTER, "out << a + b;"), [OperatorSite("+", 1, 10, 9)])
 
 
 if __name__ == "__main__":

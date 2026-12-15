@@ -2,7 +2,7 @@ import unittest
 from unittest import mock
 
 from mutant_strain import lexer
-from mutant_strain.lexer import TokenKind, branch_points, compiled, is_name, is_operator, tokenize
+from mutant_strain.lexer import TokenKind, branch_points, compiled, is_identifier, is_name, is_operator, tokenize
 
 
 def code_texts(source: str) -> list[str]:
@@ -108,6 +108,12 @@ class TokenAtTest(unittest.TestCase):
         self.assertFalse(is_operator(tokens, 3, "*"))
         self.assertFalse(is_name(tokenize("a * a"), -1, "a"))
         self.assertFalse(is_name(tokenize("a * a"), 3, "a"))
+
+    def test_an_identifier_is_one_whatever_its_name_and_only_where_a_token_stands(self) -> None:
+        tokens = tokenize("return a * 2")
+        self.assertEqual(
+            [is_identifier(tokens, index) for index in range(-1, 5)], [False, True, True, False, False, False]
+        )
 
     def test_a_token_of_another_kind_or_text_is_not_the_one_asked_for(self) -> None:
         tokens = tokenize('a * "*"')

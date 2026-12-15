@@ -18,4 +18,17 @@ REPLACEMENTS: dict[str, tuple[str, tuple[str, ...]]] = {
     "-=": ("asr", ("+=",)),
     "*=": ("asr", ("/=",)),
     "/=": ("asr", ("*=",)),
+    "%=": ("asr", ("*=",)),
+    "&": ("bor", ("|",)),
+    "|": ("bor", ("&",)),
+    "^": ("bor", ("&",)),
+    "<<": ("sor", (">>",)),
+    ">>": ("sor", ("<<",)),
+    "&=": ("bsr", ("|=",)),
+    "|=": ("bsr", ("&=",)),
+    "^=": ("bsr", ("&=",)),
+    "<<=": ("bsr", (">>=",)),
+    ">>=": ("bsr", ("<<=",)),
 }
+# The classes, in the order of the table.
+OPERATOR_CLASSES = tuple(dict.fromkeys(operator_class for operator_class, _ in REPLACEMENTS.values()))

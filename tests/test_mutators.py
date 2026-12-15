@@ -13,6 +13,10 @@ class GenerateMutantsTest(unittest.TestCase):
     def test_relational_operator_replacement(self) -> None:
         self.assertEqual(summary("bool f(int a, int b) { return a < b; }"), [("ror", "<", "<="), ("ror", "<", ">=")])
 
+    def test_a_mutant_is_in_the_file_that_its_source_is_given_as(self) -> None:
+        [mutant] = generate_mutants("src/sum.cpp", "r = a + b;")
+        self.assertEqual((mutant.file, mutant.line, mutant.column), ("src/sum.cpp", 1, 7))
+
     def test_equality_operator_replacement(self) -> None:
         self.assertEqual(summary("x == y; x != y;"), [("ror", "==", "!="), ("ror", "!=", "==")])
 
@@ -28,8 +32,41 @@ class GenerateMutantsTest(unittest.TestCase):
     def test_assignment_operator_replacement(self) -> None:
         self.assertEqual(summary("a += 1; b *= 2;"), [("asr", "+=", "-="), ("asr", "*=", "/=")])
 
+    def test_the_remainder_assignment_is_replaced_as_the_remainder_is(self) -> None:
+        self.assertEqual(summary("a %= 2;"), [("asr", "%=", "*=")])
+
+    def test_bitwise_operator_replacement(self) -> None:
+        self.assertEqual(summary("r = a & b | c ^ d;"), [("bor", "&", "|"), ("bor", "|", "&"), ("bor", "^", "&")])
+
+    def test_shift_operator_replacement(self) -> None:
+        self.assertEqual(summary("r = a << b >> c;"), [("sor", "<<", ">>"), ("sor", ">>", "<<")])
+
+    def test_what_is_written_to_a_stream_or_read_from_one_is_not_shifted(self) -> None:
+        self.assertEqual(summary('out << "total " << count; in >> value; mask = bits << 2;'), [("sor", "<<", ">>")])
+
+    def test_template_arguments_in_what_is_written_to_a_stream_are_not_in_the_way(self) -> None:
+        self.assertEqual(summary('return out << std::map<int, int>() << "x";'), [])
+
+    def test_bitwise_and_shift_assignment_replacement(self) -> None:
+        self.assertEqual(
+            summary("a &= 1; b |= 2; c ^= 3; d <<= 4; e >>= 5;"),
+            [
+                ("bsr", "&=", "|="),
+                ("bsr", "|=", "&="),
+                ("bsr", "^=", "&="),
+                ("bsr", "<<=", ">>="),
+                ("bsr", ">>=", "<<="),
+            ],
+        )
+
     def test_unary_operators_are_not_mutated(self) -> None:
         self.assertEqual(summary("return -x; y = *p; z = (-1);"), [])
+
+    def test_the_address_of_an_object_is_not_mutated(self) -> None:
+        self.assertEqual(summary("p = &x; f(&y, &z); return &w; q = (&v);"), [])
+
+    def test_a_reference_is_not_mutated(self) -> None:
+        self.assertEqual(summary("int f(const T& a, T &b) { T& c = b; return 0; }"), [])
 
     def test_template_brackets_are_not_mutated(self) -> None:
         source = "std::vector<std::pair<int, long>> v; auto n = static_cast<int>(x); template <typename T> void g();"
@@ -47,6 +84,16 @@ class GenerateMutantsTest(unittest.TestCase):
     def test_line_filter(self) -> None:
         mutants = generate_mutants("f.cpp", "a + b;\nc - d;\n", lines={2})
         self.assertEqual([(mutant.line, mutant.original) for mutant in mutants], [(2, "-")])
+
+    def test_only_the_classes_that_are_asked_for_are_mutated(self) -> None:
+        mutants = generate_mutants("f.cpp", "a < b && c + d;", operators=("aor", "ror"))
+        self.assertEqual(
+            [(mutant.operator, mutant.replacement) for mutant in mutants], [("ror", "<="), ("ror", ">="), ("aor", "-")]
+        )
+
+    def test_a_class_that_is_left_out_takes_no_place_among_the_mutants_of_a_line(self) -> None:
+        mutants = generate_mutants("f.cpp", "a < b && c + d;", max_per_line=2, operators=("lcr", "aor"))
+        self.assertEqual([(mutant.operator, mutant.replacement) for mutant in mutants], [("lcr", "||"), ("aor", "-")])
 
     def test_locations(self) -> None:
         mutant = generate_mutants("f.cpp", "int x;\n  y == z;")[0]
@@ -123,16 +170,17 @@ class SuppressionsTest(unittest.TestCase):
         self.assertEqual([(line, operator) for line, operator, _ in suppressed(source)], [(1, "+"), (1, "-")])
 
     def test_what_is_streamed_into_an_arid_call_or_name_is_part_of_it_up_to_the_end_of_the_statement(self) -> None:
-        for source in (
-            'LOG_STREAM(INFO) << "sum " << a + b; int c = a - b;\n',
-            "std::cerr << a + b\n          << '!'; int c = a - b;\n",
-            "if (a > b) { LOG_STREAM(INFO) << a + b; } int c = a - b;\n",
-            # The statement ends where the bracket around it closes, or with the source.
-            "use(std::cerr << a + b) - c;\n",
-            "std::cerr << a + b",
-        ):
+        for source, operators in {
+            'LOG_STREAM(INFO) << "sum " << a + b; int c = a - b;\n': ["+"],
+            "std::cerr << a + b\n          << '!'; int c = a - b;\n": ["+"],
+            "if (a > b) { LOG_STREAM(INFO) << a + b; } int c = a - b;\n": ["+"],
+            # The statement ends where the bracket around it closes, or with the source. Between brackets nothing
+            # tells the `<<` from a shift, so it is one more operator that is suppressed.
+            "use(std::cerr << a + b) - c;\n": ["<<", "+"],
+            "std::cerr << a + b": ["+"],
+        }.items():
             with self.subTest(source=source):
-                self.assertEqual([operator for _, operator, _ in suppressed(source)], ["+"])
+                self.assertEqual([operator for _, operator, _ in suppressed(source)], operators)
 
     def test_the_brackets_inside_what_is_streamed_do_not_end_the_statement(self) -> None:
         source = "std::cerr << f((a + b)) << c - d; int e = g * h;\n"

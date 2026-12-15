@@ -42,7 +42,67 @@ class ParameterTest(unittest.TestCase):
         self.assertEqual(operators("template <typename T> requires C<T> && D<T> void f();"), ["&&"])
 
 
+class QualifiedTypeTest(unittest.TestCase):
+    def test_a_type_that_a_qualifier_starts_declares_wherever_it_stands(self) -> None:
+        for source in (
+            "std::function<void(const Name &name, const char *text)> callback;",
+            "std::function<void(volatile Value* value, Value const& other)> callback;",
+            "void f() { each(values, [](auto it, const Value& value) { use(it, value); }); }",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual(operators(source), [])
+
+    def test_a_value_after_a_type_that_a_qualifier_starts_is_an_expression(self) -> None:
+        self.assertEqual(operators("void f() { g(sizeof(const Value&), a * b, c & d); }"), ["*", "&"])
+
+    def test_a_qualifier_after_a_value_starts_a_type_again(self) -> None:
+        self.assertEqual(operators("void f() { g(a * b, static_cast<const Value*>(c), const Value& d); }"), ["*"])
+
+
+class LambdaAndCatchTest(unittest.TestCase):
+    def test_the_parameters_of_a_lambda_declare(self) -> None:
+        source = "void f() { each([&](Node* node, Value& value, Other&& other) { use(node); }); }"
+        self.assertEqual(operators(source), [])
+
+    def test_the_arguments_of_a_call_of_what_a_subscript_gives_are_expressions(self) -> None:
+        self.assertEqual(operators("void f() { handlers[i](a * b, c & d); (*table)[j](e && g); }"), ["*", "&", "&&"])
+
+    def test_a_lambda_that_captures_a_name_declares_its_parameters(self) -> None:
+        self.assertEqual(operators("auto f = [value](Node* node, Value& other) { use(node, a * b); };"), ["*"])
+
+    def test_a_subscript_that_starts_with_an_operator_is_no_capture_list(self) -> None:
+        self.assertEqual(operators("void f() { handlers[-1](a * b, c & d); }"), ["*", "&"])
+
+    def test_a_function_with_a_trailing_return_type_has_a_body_of_statements(self) -> None:
+        self.assertEqual(operators("auto size() -> int { Node* node = first(); return count * 2; }"), ["*"])
+
+    def test_a_subscript_after_a_subscript_is_no_capture_list(self) -> None:
+        self.assertEqual(operators("void f() { grid[i][j](a * b, c & d); }"), ["*", "&"])
+
+    def test_a_lambda_that_is_returned_declares_its_parameters(self) -> None:
+        self.assertEqual(operators("auto f() { return [&](Node* node, Value& value) { use(node, a * b); }; }"), ["*"])
+
+    def test_what_a_catch_clause_names_is_declared(self) -> None:
+        self.assertEqual(operators("void f() { try { g(); } catch (Error& e) { h(a * b); } }"), ["*"])
+
+
+class CastTest(unittest.TestCase):
+    def test_what_follows_a_cast_to_a_pointer_is_its_operand(self) -> None:
+        source = "void f() { p = (Bytef *)&stream; n = *(unsigned char **)*v; q = (char *)-1; }"
+        self.assertEqual(operators(source), [])
+
+    def test_what_follows_other_parentheses_is_an_operator(self) -> None:
+        self.assertEqual(operators("void f() { q = (a) & b; r = (a * c) * d; s = (*p) - e; }"), ["&", "*", "*", "-"])
+
+
 class DeclarationScopeTest(unittest.TestCase):
+    def test_a_class_defined_in_a_function_body_holds_declarations(self) -> None:
+        source = "void f() { struct Visitor { bool visit(Node& node, Other* other) { return a * b; } }; g(c & d); }"
+        self.assertEqual(operators(source), ["*", "&"])
+
+    def test_a_struct_that_is_initialized_in_a_function_body_holds_expressions(self) -> None:
+        self.assertEqual(operators("void f() { struct Point p = { a * b, c & d }; }"), ["*", "&"])
+
     def test_a_return_type_and_the_type_of_a_member_are_no_operators(self) -> None:
         self.assertEqual(operators("Node* first(); struct S { Node* next; Node&& moved(); static S* instance; };"), [])
 
@@ -96,6 +156,14 @@ class DeclarationScopeTest(unittest.TestCase):
     def test_the_member_initializers_of_a_constructor_are_expressions(self) -> None:
         self.assertEqual(operators("S::S(Node* n) : area(w * h), ok(a && b) { n = 0; }"), ["*", "&&"])
 
+    def test_the_braces_of_a_member_initializer_are_not_the_body_of_the_constructor(self) -> None:
+        source = (
+            "A::A() : first{}, second{b * c}, B<T>{d * e} { g(h * i); }\n"
+            "A::A(Node& node, Node* next) : A() { use(j * k); }\n"
+            "A& A::operator=(A&& other) { return *this; }\n"
+        )
+        self.assertEqual(operators(source), ["*", "*", "*", "*"])
+
     def test_the_width_of_a_bit_field_is_an_expression(self) -> None:
         self.assertEqual(operators("struct S { unsigned bits : a * b; };"), ["*"])
 
@@ -111,7 +179,7 @@ class DeclarationScopeTest(unittest.TestCase):
         self.assertEqual(operators(source), [])
 
     def test_a_class_holds_declarations_when_its_name_ends_in_template_arguments_with_parentheses(self) -> None:
-        source = "template <typename E> struct index<E, enable_if<is_enum<E>() && ordered<E>()>> { const E* begin(); };"
+        source = "template <typename E> struct index<E, enable_if<is_enum<E>() && ordered<E>()>> { E* begin(); };"
         self.assertNotIn("*", operators(source))
 
     def test_a_function_that_returns_a_struct_has_a_body_of_statements(self) -> None:

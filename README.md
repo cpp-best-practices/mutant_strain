@@ -280,7 +280,16 @@ not matched by `exclude`, and not [test code](#configuration).
 | `ror` | `==` `!=` | the other |
 | `lcr` | `&&` `\|\|` | the other |
 | `aor` | `+` `-` `*` `/` `%` | `+` ↔ `-`, `*` ↔ `/`, `%` → `*` |
-| `asr` | `+=` `-=` `*=` `/=` | `+=` ↔ `-=`, `*=` ↔ `/=` |
+| `asr` | `+=` `-=` `*=` `/=` `%=` | `+=` ↔ `-=`, `*=` ↔ `/=`, `%=` → `*=` |
+| `bor` | `&` `\|` `^` | `&` ↔ `\|`, `^` → `&` |
+| `sor` | `<<` `>>` | the other |
+| `bsr` | `&=` `\|=` `^=` `<<=` `>>=` | `&=` ↔ `\|=`, `^=` → `&=`, `<<=` ↔ `>>=` |
+
+A `<<` or `>>` that writes to a stream or reads from one is no shift, and is left alone. No engine knows the types of
+the operands, so it is told by how the chain of operators is used: a string is one of its operands or a character
+follows a `<<`, as in `out << "total " << count << '.'`, or the chain is a statement of its own, as in `out << count;`,
+where a shift would do nothing. Stream output that is neither, as in `return out << count;`, stays a mutant that does
+not compile. [`operators`](#configuration) chooses the classes.
 
 Three engines find the operators, and the choice does not change the outcome of a mutant, only which mutants there
 are:
@@ -293,19 +302,24 @@ are:
 
 The figures are from [a comparison on five projects](https://github.com/cpp-best-practices/mutant_strain/issues/99);
 the lexer's second one is from the same mutants since it tells a declaration from an expression (it was 12.9%), and
-those of `tree-sitter` since it asks the lexer where its tree shows a guess (they were 99.6% and 3.8%).
+those of `tree-sitter` since it asks the lexer where its tree shows a guess (they were 99.6% and 3.8%). They are for
+`ror`, `lcr`, `aor` and `asr`. Of the 1,164 mutants of `bor`, `sor` and `bsr` on executed lines of the same projects,
+17 do not compile (1.5%), with either engine: a class that has `<<=` and no `>>=`, a shift that overflows in a constant
+expression, and stream output that is told by neither sign above.
 `--engine auto` takes `tree-sitter` when it is installed and the `lexer` otherwise. `cppcheck` is for those who ask for
 it: it stops the run at a file it cannot parse, which was a third of the files of ten projects. None of the engines
 resolves types, so some mutants are not valid code: those are `compile_error`, and outside the score.
 
-The lexer has no parse tree, so it reads `Node* next` as a declaration by where it stands: at namespace or class
-scope, in the parameters of a function, at the start of a statement or of a condition. Where that does not settle it,
-as in the arguments of a macro that a function calls, the `*` stays an operator and the compiler rejects its mutant.
+The lexer has no parse tree, so it reads `Node* next` and `Node& next` as declarations by where they stand: at
+namespace or class scope, in the parameters of a function, of a lambda or of a `catch` clause, after `const` or
+`volatile`, at the start of a statement or of a condition. Where that does not settle it, as in the arguments of a
+macro that a function calls, the `*` or `&` stays an operator and the compiler rejects its mutant.
 
 `tree-sitter` parses the source, but C++ cannot be parsed without knowing which names are types, so its parser
 guesses as well. Where the tree shows a guess, the lexer is asked: for a token that the parser could not place, for
-`a < b && c > -d`, which reads as a template `a` with the argument `b && c`, and for a constructor after a macro,
-which reads as a bit-field.
+`a < b && c > -d`, which reads as a template `a` with the argument `b && c`, for a constructor after a macro,
+which reads as a bit-field, and for an expression with a part that the parser could not place, as the parameters of a
+constructor are when its class is named after a macro.
 
 `constexpr` and `consteval` functions that only the compiler evaluates run no line, so no test "executes" them.
 mutant_strain finds them in the files the test programs are compiled from, lists their lines as not mutated, and mutates
@@ -415,6 +429,7 @@ not_test_code = ["src/app/**"]
 not_vendored = ["src/contrib/graph*"]
 arid = ["LOG_*", "spdlog::*"]
 assertions = ["assert", "*ASSERT*", "MY_VERIFY"]
+operators = ["ror", "lcr", "aor", "asr"]
 
 [safety_nets]
 stdlib_assertions = "ignore"
@@ -436,6 +451,10 @@ Code that a project bundles is mutated like its own, and a survivor there says n
 patterns are used: `assert`, `Assert`, `*ASSERT*`, `CHECK`, `DCHECK`, `*_CHECK`, `*_DCHECK`, `Expects`, `Ensures`,
 `*_EXPECTS` and `*_ENSURES`. The key replaces them, so list the ones to keep with your own, and `assertions = []`
 reports no mutant apart. A name that `arid` matches as well is not mutated at all.
+
+`operators` names the [classes of operators](#what-is-mutated) that are mutated. Without the key all of them are:
+`ror`, `lcr`, `aor`, `asr`, `bor`, `sor` and `bsr`. A project that compares its score with an earlier one lists the
+classes that the earlier run had.
 
 `[safety_nets]` sets the level of single [safety nets](#safety-nets); `--safety-nets` on the command line overrides the whole table.
 
@@ -536,8 +555,8 @@ mutant was generated.
   `include/a.hpp: 46 mutants on 30 lines, each rebuilds 22 translation units`: a header to `exclude`, or to leave
   for a run overnight.
 - Builds run one at a time. `-j` only runs the tests of one mutant in parallel.
-- Only the operators in [What is mutated](#what-is-mutated) are mutated: no bitwise or shift operators, no constants,
-  no statements.
+- Only the operators in [What is mutated](#what-is-mutated) are mutated: no `++` or `--`, no unary operators, no
+  constants, no statements.
 - The engines do not resolve types, so part of the mutants does not compile; they cost a compile each and are reported
   as `compile_error`.
 - Code vendored into the source tree is mutated like the project's own unless `exclude` names it. mutant_strain warns

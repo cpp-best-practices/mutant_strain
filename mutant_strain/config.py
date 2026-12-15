@@ -8,9 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from . import NAME
+from .replacements import OPERATOR_CLASSES
 
 CONFIG_FILE = f"{NAME}.toml"
-KNOWN_KEYS = frozenset({"exclude", "not_test_code", "not_vendored", "arid", "assertions", "safety_nets", "ignore"})
+KNOWN_KEYS = frozenset(
+    {"exclude", "not_test_code", "not_vendored", "arid", "assertions", "operators", "safety_nets", "ignore"}
+)
 # The names of the assertion macros in common use, as patterns. A mutant in a call of one of them loosens or
 # tightens the assertion, and a test that passes detects that only when the assertion then fails.
 DEFAULT_ASSERTIONS = (
@@ -37,6 +40,8 @@ class Config:
     not_vendored: tuple[str, ...] = ()
     arid: tuple[str, ...] = ()
     assertions: tuple[str, ...] = DEFAULT_ASSERTIONS
+    # The classes of operators that are mutated: see `replacements`.
+    operators: tuple[str, ...] = OPERATOR_CLASSES
     safety_nets: Mapping[str, str] = field(default_factory=dict)
     ignored_mutants: frozenset[str] = frozenset()
 
@@ -54,6 +59,17 @@ def _matches_any(relative_path: str, patterns: tuple[str, ...]) -> bool:
     return any(fnmatch.fnmatchcase(relative_path, pattern) for pattern in patterns)
 
 
+def _operator_classes(table: Mapping[str, Any]) -> tuple[str, ...]:
+    classes = tuple(table.get("operators", OPERATOR_CLASSES))
+    unknown = set(classes) - set(OPERATOR_CLASSES)
+    if unknown:
+        raise ValueError(
+            f"{CONFIG_FILE}: unknown operator class(es): {', '.join(sorted(unknown))}; "
+            f"the classes are {', '.join(OPERATOR_CLASSES)}"
+        )
+    return classes
+
+
 def _config_from_table(table: Mapping[str, Any]) -> Config:
     unknown = set(table) - KNOWN_KEYS
     if unknown:
@@ -64,6 +80,7 @@ def _config_from_table(table: Mapping[str, Any]) -> Config:
         not_vendored=tuple(table.get("not_vendored", ())),
         arid=tuple(table.get("arid", ())),
         assertions=tuple(table.get("assertions", DEFAULT_ASSERTIONS)),
+        operators=_operator_classes(table),
         safety_nets=dict(table.get("safety_nets", {})),
         ignored_mutants=frozenset(table.get("ignore", {}).get("mutants", ())),
     )
