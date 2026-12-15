@@ -160,6 +160,32 @@ class CppcheckEngineTest(EngineCases, unittest.TestCase):
         )
         self.assertEqual(self.summary(source), [(6, "+=", "-="), (6, "-", "+")])
 
+    def test_operators_in_the_arguments_of_a_macro_of_the_source_are_mutated(self) -> None:
+        source = (
+            "#include <cstdlib>\n"
+            "#define CHECK(condition) do { if (!(condition)) std::abort(); } while (false)\n"
+            "#define MAX(a, b) ((a) < (b) ? (b) : (a))\n"
+            "int f(int a, int b) {\n"
+            "    CHECK(a < b);\n"
+            "    return MAX(a + 1,\n"
+            "               b - 1);\n"
+            "}\n"
+        )
+        self.assertEqual(
+            [(site.line, site.column, site.text) for site in operator_sites(self.engine, source)],
+            [(5, 13, "<"), (6, 18, "+"), (7, 18, "-")],
+        )
+
+    def test_operators_in_a_branch_of_the_preprocessor_that_cppcheck_does_not_explore_are_mutated(self) -> None:
+        source = (
+            "#if defined(USE_FAST_PATH) && USE_FAST_PATH > 1\n"
+            "int f(int a, int b) { return a + b; }\n"
+            "#else\n"
+            "int f(int a, int b) { return a - b; }\n"
+            "#endif\n"
+        )
+        self.assertEqual(self.summary(source), [(2, "+", "-"), (4, "-", "+")])
+
     def test_a_source_cppcheck_cannot_parse_is_an_error(self) -> None:
         source = "int g(int a, int b) { return a * b; }\nint f(int a) { LOG_DEBUG(a) return a + 1; }\n"
         with self.assertRaisesRegex(EngineError, "unknownMacro"):
@@ -224,8 +250,10 @@ class CppcheckDumpTest(unittest.TestCase):
         self.assertEqual(cppcheck_engine.sites_from_dump(dump, "a = b;"), [])
 
     def test_a_token_without_a_place_is_dropped(self) -> None:
-        operator = 'id="1" str="+" astOperand1="8" astOperand2="9"'
-        for dump in (one_configuration(operator), one_configuration(f'column="3" {operator}').replace(LINE_1, "")):
+        # The name is on the line, so the lexer is not asked about what cppcheck has nothing of.
+        name, operator = 'id="2" column="1" str="a"', 'id="1" str="+" astOperand1="8" astOperand2="9"'
+        without_a_line = one_configuration(name, f'column="3" {operator}').replace(f'{LINE_1}column="3"', 'column="3"')
+        for dump in (one_configuration(name, operator), without_a_line):
             with self.subTest(dump=dump):
                 self.assertEqual(cppcheck_engine.sites_from_dump(dump, "a + b;"), [])
 
@@ -244,8 +272,15 @@ LINE_1 = 'linenr="1" '
 
 
 def one_configuration(*tokens: str) -> str:
-    """The dump of a source that has one configuration, from the attributes of each of its tokens."""
-    lines = "".join(f'    <token fileIndex="0" {LINE_1}{attributes}/>\n' for attributes in tokens)
+    """The dump of a source that has one configuration, from the attributes of each of its tokens.
+
+    A token is on the first line unless it names another one, and has a number of its own unless it names one.
+    """
+    lines = "".join(
+        f'    <token fileIndex="0" {"" if "linenr=" in token else LINE_1}{"" if "id=" in token else f"""id="t{number}" """}'
+        f"{token}/>\n"
+        for number, token in enumerate(tokens)
+    )
     return f'<dumps>\n<dump cfg="">\n  <tokenlist>\n{lines}  </tokenlist>\n</dump>\n</dumps>\n'
 
 
@@ -331,6 +366,135 @@ class CppcheckDeclaratorTest(unittest.TestCase):
         ]
         sites = cppcheck_engine.sites_from_dump(one_configuration(*operators), source)
         self.assertEqual([f"{site.column} {site.text}" for site in sites], ["73 *", "83 &", "90 &&"])
+
+
+def operator(text: str, column: int, more: str = "") -> str:
+    """A binary operator of a dump, at `column` of the first line unless `more` names another line."""
+    return f'column="{column}" str="{escape(text)}" astOperand1="98" astOperand2="99" {more}'
+
+
+def placed(sites: list[OperatorSite]) -> list[str]:
+    return [f"{site.line}:{site.column} {site.text}" for site in sites]
+
+
+class CppcheckMacroArgumentTest(unittest.TestCase):
+    """cppcheck gives what a macro expands to the position of its call, the arguments that the user wrote too."""
+
+    def sites(self, source: str, *tokens: str) -> list[str]:
+        return placed(cppcheck_engine.sites_from_dump(one_configuration(*tokens), source))
+
+    def test_an_operator_at_the_position_of_a_call_is_where_the_lexer_reads_it_in_the_arguments(self) -> None:
+        self.assertEqual(self.sites("x = 1; CHECK(a < b);", operator("<", 8)), ["1:16 <"])
+
+    def test_the_arguments_can_go_on_over_several_lines(self) -> None:
+        source = "c = MAX(a + 1,\n        b - 1);"
+        self.assertEqual(self.sites(source, operator("+", 5), operator("-", 5)), ["1:11 +", "2:11 -"])
+
+    def test_the_column_of_the_call_is_counted_in_bytes(self) -> None:
+        self.assertEqual(self.sites('s = "é"; CHECK(a < b);', operator("<", 11)), ["1:18 <"])
+
+    def test_only_the_operators_that_cppcheck_read_in_the_call_are_sites(self) -> None:
+        # A macro may leave an argument out of what it expands to: its operators are not compiled.
+        self.assertEqual(self.sites("TRACE(a < b, c + d);", operator("+", 1)), ["1:16 +"])
+
+    def test_an_operator_that_the_macro_wrote_is_not_one_of_its_arguments(self) -> None:
+        self.assertEqual(
+            self.sites("MAX(a < b, c + d);", operator("<", 1, 'macroName="MAX"'), operator("+", 1)), ["1:14 +"]
+        )
+
+    def test_an_operator_whose_replacement_the_types_rule_out_is_no_site_in_an_argument_either(self) -> None:
+        self.assertEqual(self.sites("CHECK(last - first);", operator("-", 1, DIFFERENCE)), [])
+
+    def test_an_operator_outside_the_parentheses_of_the_call_is_not_an_argument(self) -> None:
+        source = "a < b; CHECK(c < d) < e;"
+        self.assertEqual(self.sites(source, operator("<", 8)), ["1:16 <"])
+
+    def test_parentheses_inside_the_arguments_do_not_end_them(self) -> None:
+        self.assertEqual(self.sites("CHECK((a < b), f(c < d));", operator("<", 1)), ["1:10 <", "1:20 <"])
+
+    def test_each_call_has_the_operators_that_cppcheck_read_in_it(self) -> None:
+        source = "CHECK(a < b);\nCHECK(c + d < e);"
+        self.assertEqual(self.sites(source, operator("<", 1), operator("+", 1, 'linenr="2"')), ["1:9 <", "2:9 +"])
+
+    def test_a_name_without_arguments_has_no_operator_of_its_own(self) -> None:
+        # `or` is `||` for cppcheck, at the place of the word.
+        self.assertEqual(self.sites("a or b; (c || d);", operator("||", 3)), [])
+
+    def test_a_place_that_is_no_call_does_not_end_the_search_for_the_calls(self) -> None:
+        self.assertEqual(self.sites("a or b; CHECK(c < d);", operator("||", 3), operator("<", 9)), ["1:17 <"])
+
+    def test_arguments_that_the_source_ends_in_have_none(self) -> None:
+        self.assertEqual(self.sites("CHECK(a < b;", operator("<", 1)), [])
+
+    def test_a_position_where_no_token_starts_is_no_call(self) -> None:
+        for column in (2, 0, 40):
+            with self.subTest(column=column):
+                self.assertEqual(self.sites("CHECK(a < b);", operator("<", column)), [])
+
+    def test_a_column_before_the_first_one_is_no_call(self) -> None:
+        # cppcheck gives a token that it adds itself the column 0, which is not the end of the line.
+        self.assertEqual(self.sites("x = F\n(a < b);", operator("<", 0)), [])
+
+    def test_a_line_that_the_source_does_not_have_is_no_call(self) -> None:
+        self.assertEqual(self.sites("CHECK(a < b);", operator("<", 1, 'linenr="7"'), 'column="1" str="CHECK"'), [])
+
+    def test_a_site_that_cppcheck_places_itself_is_there_once(self) -> None:
+        # A call of a macro that a header defines is a function call for cppcheck.
+        self.assertEqual(self.sites("CHECK(a < b);", operator("<", 9), operator("<", 1)), ["1:9 <"])
+
+
+BRANCHES = (
+    "#if defined(USE_FAST_PATH) && USE_FAST_PATH > 1\n"
+    "int f(int a, int b) { return a + b; }\n"
+    "#else\n"
+    "int f(int a, int b) { return a - b; }\n"
+    "#endif\n"
+)
+
+
+class CppcheckUnexploredBranchTest(unittest.TestCase):
+    """cppcheck is given no definitions, so the dump lacks the branches that depend on the value of a macro."""
+
+    def sites(self, source: str, *tokens: str) -> list[str]:
+        return placed(cppcheck_engine.sites_from_dump(one_configuration(*tokens), source))
+
+    def test_a_branch_that_the_dump_has_no_token_of_has_the_sites_of_the_lexer(self) -> None:
+        self.assertEqual(self.sites(BRANCHES, operator("-", 32, 'linenr="4"')), ["2:32 +", "4:32 -"])
+
+    def test_a_branch_that_the_dump_has_a_token_of_has_the_sites_of_cppcheck_alone(self) -> None:
+        # The types of cppcheck rule this difference out, and the lexer does not bring it back.
+        tokens = ['linenr="2" column="1" str="int"', operator("-", 32, f'linenr="4" {DIFFERENCE}')]
+        self.assertEqual(self.sites(BRANCHES, *tokens), [])
+
+    def test_the_token_of_another_file_on_the_same_line_does_not_explore_a_branch(self) -> None:
+        tokens = ['linenr="2" column="1" str="int"', operator("-", 32, 'linenr="4"')]
+        dump = one_configuration(*tokens).replace('fileIndex="0" id="t0"', 'fileIndex="1" id="t0"')
+        self.assertEqual(placed(cppcheck_engine.sites_from_dump(dump, BRANCHES)), ["2:32 +", "4:32 -"])
+
+    def test_the_raw_tokens_that_an_older_cppcheck_lists_in_a_configuration_explore_nothing(self) -> None:
+        # They are the tokens of every branch, from before the preprocessor chose.
+        raw = '  <rawtokens>\n    <tok fileIndex="0" linenr="2" column="1" str="int"/>\n  </rawtokens>\n  <tokenlist>'
+        dump = one_configuration(operator("-", 32, 'linenr="4"')).replace("  <tokenlist>", raw)
+        self.assertEqual(placed(cppcheck_engine.sites_from_dump(dump, BRANCHES)), ["2:32 +", "4:32 -"])
+
+    def test_a_branch_inside_a_branch_is_one_of_its_own(self) -> None:
+        source = "#ifdef A\na + b;\n#ifdef B\nc - d;\n#endif\ne * f;\n#endif\ng / h;\n"
+        tokens = [operator("+", 3, 'linenr="2"'), 'linenr="6" column="1" str="e"', 'linenr="8" column="1" str="g"']
+        self.assertEqual(self.sites(source, *tokens), ["2:3 +", "4:3 -"])
+
+    def test_the_code_before_the_first_branch_and_after_the_last_one_is_read_like_a_branch(self) -> None:
+        source = "a + b;\n#ifdef A\nc - d;\n#endif\ne / f;\n"
+        self.assertEqual(self.sites(source, 'linenr="3" column="1" str="c"'), ["1:3 +", "5:3 /"])
+
+    def test_the_first_token_of_a_source_is_of_its_first_part(self) -> None:
+        source = "a\n+ b;\n#ifdef A\nc - d;\n#endif\n"
+        self.assertEqual(self.sites(source, 'column="1" str="a"'), ["4:3 -"])
+
+    def test_a_branch_is_explored_when_one_configuration_has_a_token_of_it(self) -> None:
+        first = one_configuration('linenr="2" column="1" str="int"')
+        second = one_configuration('linenr="4" column="1" str="int"')
+        dump = first.replace("</dumps>\n", second.partition("<dumps>\n")[2])
+        self.assertEqual(placed(cppcheck_engine.sites_from_dump(dump, BRANCHES)), [])
 
 
 CPPCHECK_STDERR = (

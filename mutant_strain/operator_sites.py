@@ -49,9 +49,14 @@ class LineIndex:
             return None
         return OperatorSite(text, line, column, offset)
 
-    def site_at_byte_column(self, text: str, line: int, byte_column: int) -> OperatorSite | None:
-        """Like `site`, for parsers that count the column in UTF-8 bytes rather than characters."""
-        if not 1 <= line <= len(self.encoded_lines):
+    def character_column(self, line: int, byte_column: int) -> int | None:
+        """The column, in characters, of what a parser has at `byte_column`, which it counts in UTF-8 bytes."""
+        if not 1 <= line <= len(self.encoded_lines) or byte_column < 1:
             return None
         prefix = self.encoded_lines[line - 1][: byte_column - 1]
-        return self.site(text, line, len(prefix.decode(SOURCE_ENCODING, SOURCE_ERRORS)) + 1)
+        return len(prefix.decode(SOURCE_ENCODING, SOURCE_ERRORS)) + 1
+
+    def site_at_byte_column(self, text: str, line: int, byte_column: int) -> OperatorSite | None:
+        """Like `site`, for parsers that count the column in UTF-8 bytes rather than characters."""
+        column = self.character_column(line, byte_column)
+        return None if column is None else self.site(text, line, column)
