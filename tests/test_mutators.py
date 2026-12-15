@@ -47,6 +47,27 @@ class GenerateMutantsTest(unittest.TestCase):
     def test_template_arguments_in_what_is_written_to_a_stream_are_not_in_the_way(self) -> None:
         self.assertEqual(summary('return out << std::map<int, int>() << "x";'), [])
 
+    def test_a_sum_with_a_string_literal_is_not_mutated(self) -> None:
+        # A string has no `-`: the mutant would never compile.
+        self.assertEqual(summary('s = "a " + name; t = name + "b"; u += "c"; v = w + x;'), [("aor", "+", "-")])
+
+    def test_a_literal_with_a_prefix_a_raw_one_and_one_in_parts_are_string_literals_too(self) -> None:
+        self.assertEqual(summary('s = u8"a" + n; t = n + L"b"; u = R"(c)" + n; w = n + "e" "f";'), [])
+
+    def test_a_comment_between_the_operator_and_the_literal_is_not_in_the_way(self) -> None:
+        self.assertEqual(summary('s = a + /* the unit */ "b"; t = "c" // the name\n + d;'), [])
+
+    def test_arithmetic_with_a_character_is_mutated(self) -> None:
+        self.assertEqual(summary("d = c - '0'; e += 'a';"), [("aor", "-", "+"), ("asr", "+=", "-=")])
+
+    def test_a_string_literal_that_is_no_operand_of_the_sum_is_not_in_the_way(self) -> None:
+        self.assertEqual(summary('n = size("ab") + 1; m = a + f("x");'), [("aor", "+", "-"), ("aor", "+", "-")])
+
+    def test_a_comparison_with_a_string_literal_is_mutated(self) -> None:
+        self.assertEqual(
+            summary('b = name == "x" && "y" != name;'), [("ror", "==", "!="), ("lcr", "&&", "||"), ("ror", "!=", "==")]
+        )
+
     def test_bitwise_and_shift_assignment_replacement(self) -> None:
         self.assertEqual(
             summary("a &= 1; b |= 2; c ^= 3; d <<= 4; e >>= 5;"),

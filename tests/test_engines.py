@@ -83,6 +83,18 @@ class EngineCases(EngineCasesBase):
         )
         self.assertEqual(self.summary(source), [(5, "<<", ">>")])
 
+    def test_a_sum_with_a_string_literal_is_not_mutated(self) -> None:
+        source = (
+            "#include <string>\n"
+            "std::string f(const std::string& name, int a, int b) {\n"
+            '  std::string text = "name: " + name;\n'
+            '  text += "\\n";\n'
+            "  int total = a + b;\n"
+            "  return total > 0 ? text : name;\n"
+            "}\n"
+        )
+        self.assertEqual(self.summary(source), [(5, "+", "-"), (6, ">", ">="), (6, ">", "<=")])
+
     def test_unary_operators_are_not_mutated(self) -> None:
         self.assertEqual(self.summary("int f(int x, int *p) {\n  return -x + *p;\n}\n"), [(2, "+", "-")])
 
@@ -638,6 +650,21 @@ class ResolveEngineTest(unittest.TestCase):
         parser.operator_sites.return_value = [OperatorSite("<<", 1, 5, 4), OperatorSite("+", 1, 10, 9)]
         with mock.patch.dict(mutators.PARSING_ENGINES, {Engine.TREE_SITTER: parser}):
             self.assertEqual(operator_sites(Engine.TREE_SITTER, "out << a + b;"), [OperatorSite("+", 1, 10, 9)])
+
+    def test_what_an_engine_that_parses_takes_for_a_sum_is_left_out_when_an_operand_is_a_string_literal(self) -> None:
+        self.available(cppcheck=True, tree_sitter=True)
+        parser = mock.Mock()
+        parser.operator_sites.return_value = [OperatorSite("+", 1, 10, 9), OperatorSite("+", 1, 21, 20)]
+        with mock.patch.dict(mutators.PARSING_ENGINES, {Engine.TREE_SITTER: parser}):
+            sites = operator_sites(Engine.TREE_SITTER, 's = "a " + b; t = c + d;')
+        self.assertEqual(sites, [OperatorSite("+", 1, 21, 20)])
+
+    def test_a_site_where_the_tokens_have_no_operator_is_left_to_the_engine(self) -> None:
+        self.available(cppcheck=True, tree_sitter=True)
+        parser = mock.Mock()
+        parser.operator_sites.return_value = [OperatorSite("+", 1, 5, 4)]
+        with mock.patch.dict(mutators.PARSING_ENGINES, {Engine.CPPCHECK: parser}):
+            self.assertEqual(operator_sites(Engine.CPPCHECK, 'ADD("a", b);'), [OperatorSite("+", 1, 5, 4)])
 
 
 if __name__ == "__main__":

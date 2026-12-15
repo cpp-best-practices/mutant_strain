@@ -15,6 +15,8 @@ from .replacements import OPERATOR_CLASSES, REPLACEMENTS
 from .streams import SHIFTS, stream_operators
 
 MUTATE_OFF = "mutate-off"
+# The operators that do arithmetic, in a value and in an assignment.
+ARITHMETIC = frozenset(text for text, (operator, _) in REPLACEMENTS.items() if operator in ("aor", "asr"))
 # A name, in a string that holds one letter for each token: see `_letter`.
 QUALIFIED_NAME = re.compile(r"n(?::n)*")
 
@@ -75,19 +77,33 @@ def resolve_engine(requested: Engine) -> Engine:
     return requested
 
 
-def _shifts_only(source: str, sites: list[OperatorSite]) -> list[OperatorSite]:
+def _shifts_only(tokens: Sequence[Token], sites: list[OperatorSite]) -> list[OperatorSite]:
     """`sites` without the `<<` and `>>` that write to a stream or read from one: no engine tells those from shifts."""
     if not any(site.text in SHIFTS for site in sites):
         return sites
-    tokens = compiled(tokenize(source))
     streams = stream_operators(tokens, lexer_engine.template_bracket_indices(tokens))
     return [site for site in sites if site.offset not in streams]
 
 
+def _numbers_only(tokens: Sequence[Token], sites: list[OperatorSite]) -> list[OperatorSite]:
+    """`sites` without the arithmetic on a string literal: no engine knows what the other operand is.
+
+    A `+` or `+=` beside a string literal joins strings, and a string has no `-`: the mutant would never compile.
+    """
+    beside_a_string = {
+        token.offset
+        for before, token, after in zip(tokens, tokens[1:], tokens[2:])
+        if TokenKind.STRING in (before.kind, after.kind)
+    }
+    return [site for site in sites if site.text not in ARITHMETIC or site.offset not in beside_a_string]
+
+
 def operator_sites(engine: Engine, source: str) -> list[OperatorSite]:
+    """The operators of `source` as `engine` finds them, without those that the tokens around them rule out."""
     resolved = resolve_engine(engine)
     read = lexer_engine.operator_sites if resolved is Engine.LEXER else PARSING_ENGINES[resolved].operator_sites
-    return _shifts_only(source, read(source))
+    tokens = compiled(tokenize(source))
+    return _numbers_only(tokens, _shifts_only(tokens, read(source)))
 
 
 def mutants_at(
