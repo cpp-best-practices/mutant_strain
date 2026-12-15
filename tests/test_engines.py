@@ -154,6 +154,16 @@ class LexerEngineTest(EngineCases, unittest.TestCase):
 class TreeSitterEngineTest(EngineCases, unittest.TestCase):
     engine = Engine.TREE_SITTER
 
+    def test_an_operator_in_a_string_is_none_where_the_parser_gave_up(self) -> None:
+        # A macro call without a `;` is an error for the parser, which then reads the words of the string as code.
+        source = 'PRAGMA(diagnostic error "-Wreturn-stack-address")\nint f(int a, int b) { return a * b; }\n'
+        self.assertEqual(self.summary(source), [(2, "*", "/")])
+
+    def test_an_operator_in_a_directive_is_none_where_the_parser_gave_up(self) -> None:
+        # A conditional that the source does not close is an error as well, and its condition an expression in it.
+        source = "#if !defined(A) || defined(B)\n#ifdef W\nint f(int a, int b) { return a * b; }\n"
+        self.assertEqual(self.summary(source), [(3, "*", "/")])
+
 
 @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
 class CppcheckEngineTest(EngineCases, unittest.TestCase):
@@ -679,12 +689,15 @@ class ResolveEngineTest(unittest.TestCase):
             sites = operator_sites(Engine.TREE_SITTER, 's = "a " + b; t = c + d;')
         self.assertEqual(sites, [OperatorSite("+", 1, 21, 20)])
 
-    def test_a_site_where_the_tokens_have_no_operator_is_left_to_the_engine(self) -> None:
+    def test_a_site_is_a_token_of_the_compiled_code_with_the_text_of_the_site(self) -> None:
         self.available(cppcheck=True, tree_sitter=True)
+        source = 'ADD("a + b", c + d) /* e + f */ <= g;'
+        in_a_string, in_the_code, in_a_comment = (OperatorSite("+", 1, column, column - 1) for column in (8, 16, 26))
+        half_an_operator = OperatorSite("<", 1, 33, 32)
         parser = mock.Mock()
-        parser.operator_sites.return_value = [OperatorSite("+", 1, 5, 4)]
+        parser.operator_sites.return_value = [in_a_string, in_the_code, in_a_comment, half_an_operator]
         with mock.patch.dict(mutators.PARSING_ENGINES, {Engine.CPPCHECK: parser}):
-            self.assertEqual(operator_sites(Engine.CPPCHECK, 'ADD("a", b);'), [OperatorSite("+", 1, 5, 4)])
+            self.assertEqual(operator_sites(Engine.CPPCHECK, source), [in_the_code])
 
 
 if __name__ == "__main__":
