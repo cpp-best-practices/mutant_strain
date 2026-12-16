@@ -65,9 +65,10 @@ def _add_scheduling_arguments(parser: argparse.ArgumentParser) -> None:
         "--order",
         type=Order,
         choices=list(Order),
-        default=Order.COST,
-        help="cost (the cheapest mutants first: those that rebuild the fewest translation units, then those with "
-        "the fastest tests) or source (by file and offset)",
+        default=Order.EFFECTIVENESS,
+        help="effectiveness (the classes whose survivors most often show a gap in the tests first, and the cheapest "
+        "mutants first within a rank), cost (the cheapest mutants first: those that rebuild the fewest translation "
+        "units, then those with the fastest tests) or source (by file and offset)",
     )
 
 
@@ -123,7 +124,12 @@ def _add_policy_arguments(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument("--threshold", type=float, metavar="PERCENT", help="exit non-zero below this score")
     parser.add_argument("--strict", action="store_true", help="abort if any test is excluded")
-    parser.add_argument("--max-per-line", type=_positive_int, metavar="N", help="cap mutants per source line")
+    parser.add_argument(
+        "--max-per-line",
+        type=_positive_int,
+        metavar="N",
+        help="cap mutants per source line, keeping those of the most effective classes",
+    )
     parser.add_argument("--resume", action="store_true", help="continue an interrupted run")
 
 

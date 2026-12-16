@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from . import cppcheck_engine, lexer_engine, tree_sitter_engine
 from .lexer import Token, TokenKind, closing_bracket, compiled, is_operator, nesting_change, tokenize
 from .operator_sites import EngineError, OperatorSite, ParsingEngine
-from .replacements import NEGATIONS, OPERATOR_CLASSES, REPLACEMENTS
+from .replacements import NEGATIONS, OPERATOR_CLASSES, RANKS, REPLACEMENTS
 from .statements import LEFT_AT_ONCE, STATEMENT_DELETION, StatementSite, is_c_source, statement_sites
 from .streams import SHIFTS, stream_operators
 
@@ -129,20 +129,24 @@ def mutants_at(
     """The mutants of the `sites` and `statements` on `lines` that belong to one of the classes `operators`.
 
     A mutant of a statement counts as on the line that reaches it. Where `max_per_line` leaves out mutants of a line,
-    those of its operators come first.
+    those of the classes of the highest rank in `EFFECTIVENESS` stay, and of one rank those of its operators first.
     """
-    mutants: list[Mutant] = []
-    per_line: Counter[int] = Counter()
-    for reached, mutant in (
-        *_operator_mutants(file, sites, operators),
-        *_statement_mutants(file, statements, operators),
-    ):
-        if lines is not None and reached not in lines:
-            continue
-        if max_per_line is not None and per_line[mutant.line] >= max_per_line:
-            continue
-        per_line[mutant.line] += 1
-        mutants.append(mutant)
+    mutants = [
+        mutant
+        for reached, mutant in (
+            *_operator_mutants(file, sites, operators),
+            *_statement_mutants(file, statements, operators),
+        )
+        if lines is None or reached in lines
+    ]
+    if max_per_line is not None:
+        per_line: Counter[int] = Counter()
+        kept: list[Mutant] = []
+        for mutant in sorted(mutants, key=lambda mutant: RANKS[mutant.operator]):
+            if per_line[mutant.line] < max_per_line:
+                per_line[mutant.line] += 1
+                kept.append(mutant)
+        mutants = kept
     return sorted(mutants, key=lambda mutant: mutant.offset)
 
 

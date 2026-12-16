@@ -87,7 +87,7 @@ class RunOptionsTest(unittest.TestCase):
         self.assertEqual(options.since, None)
         self.assertFalse(options.skip_killed)
         self.assertIs(options.strategy, Strategy.PER_MUTANT)
-        self.assertIs(options.order, Order.COST)
+        self.assertIs(options.order, Order.EFFECTIVENESS)
         self.assertTrue(options.build_cache)
         self.assertIsNone(options.safety_nets)
         self.assertIsNone(options.threshold)
@@ -145,8 +145,10 @@ class RunOptionsTest(unittest.TestCase):
             # Without `-j`, which the help of Python 3.12 and older follows with the N as well.
             "--jobs N run up to N of the tests covering a mutant at once; not with --strategy per-test",
             "--skip-killed with --strategy per-test, skip mutants an earlier test already killed",
-            "--order {cost,source} cost (the cheapest mutants first: those that rebuild the fewest translation "
-            "units, then those with the fastest tests) or source (by file and offset)",
+            "--order {effectiveness,cost,source} effectiveness (the classes whose survivors most often show a gap "
+            "in the tests first, and the cheapest mutants first within a rank), cost (the cheapest mutants first: "
+            "those that rebuild the fewest translation units, then those with the fastest tests) or source (by file "
+            "and offset)",
         ):
             with self.subTest(expected=expected):
                 self.assertIn(expected, text)
