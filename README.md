@@ -732,7 +732,8 @@ or the `tree-sitter` extra. The end-to-end tests configure and mutate a small CM
 
 CI runs more than the tests: formatting and lint (`ruff`), types (`mypy --strict`), a coverage threshold, function size
 limits (`lizard`), copy-paste detection, a fuzz target, and mutation testing of the functions a pull request changes.
-`.github/workflows/ci.yml` has each command, and `requirements-ci.txt` pins the tools.
+`.github/workflows/ci.yml` has each command, and `requirements-ci.txt` pins the tools. The tests on Ubuntu and the
+coverage run have `cppcheck` from Ubuntu's package; the tests on macOS skip those that need it.
 
 The code is in `mutant_strain/`: `cli.py` reads the options, `runner.py` drives a run, `mutators.py` and the three
 `*_engine.py` files find the mutants, `build.py`, `ctest.py` and `coverage.py` run the tools, and `report.py`,
