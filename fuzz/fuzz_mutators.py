@@ -18,9 +18,9 @@ import atheris
 
 with atheris.instrument_imports():
     from mutant_strain.lexer import tokenize
-    from mutant_strain.mutators import Engine, apply_mutant, engine_is_available, generate_mutants, suppressions
+    from mutant_strain.mutators import Engine, apply_mutant, generate_mutants, suppressions, unavailable
 
-ENGINES = [engine for engine in (Engine.LEXER, Engine.TREE_SITTER) if engine_is_available(engine)]
+ENGINES = [engine for engine in (Engine.LEXER, Engine.TREE_SITTER) if unavailable(engine) is None]
 
 
 def check_tokens_lie_in_the_source(source: str) -> None:

@@ -10,7 +10,7 @@ its call, and the dump lacks the preprocessor branches that the build does not c
 those that depend on a definition.
 """
 
-import shutil
+import re
 import subprocess
 import tempfile
 import xml.etree.ElementTree as ElementTree
@@ -27,6 +27,11 @@ from .replacements import NEGATIONS, REPLACEMENTS, STEPS
 
 CPPCHECK = "cppcheck"
 MISSING = "the cppcheck engine needs cppcheck on PATH"
+# The oldest cppcheck that the engine supports (#143): 2.7 to 2.10 do not say that they cannot expand a macro, and dump
+# what they made of the file, and 2.11 and 2.12 cannot read a source of zlib.
+OLDEST_VERSION = (2, 13)
+TOO_OLD = f"the cppcheck engine needs cppcheck {OLDEST_VERSION[0]}.{OLDEST_VERSION[1]} or later"
+VERSION = re.compile(r"Cppcheck (\d+)\.(\d+)")
 SOURCE_NAME = "source.cpp"
 DUMP_SUFFIX = ".dump"
 MAIN_FILE_INDEX = "0"
@@ -72,8 +77,18 @@ FEATURE_TESTS = tuple(
 )
 
 
-def is_available() -> bool:
-    return shutil.which(CPPCHECK) is not None
+def unavailable() -> str | None:
+    """Why the engine cannot use the cppcheck on PATH: there is none, or it is older than `OLDEST_VERSION`, or it does
+    not say which version it is."""
+    try:
+        completed = subprocess.run([CPPCHECK, "--version"], capture_output=True, text=True, check=False)
+    except OSError:
+        return MISSING
+    printed = completed.stdout.strip()
+    version = VERSION.match(printed)
+    if version is None or (int(version[1]), int(version[2])) < OLDEST_VERSION:
+        return f'{TOO_OLD}: `cppcheck --version` says "{printed}"'
+    return None
 
 
 def cppcheck_command(path: Path, preprocessing: Preprocessing | None = None) -> list[str]:

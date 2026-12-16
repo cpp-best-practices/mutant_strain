@@ -168,7 +168,7 @@ class LexerEngineTest(EngineCases, unittest.TestCase):
     engine = Engine.LEXER
 
 
-@unittest.skipUnless(tree_sitter_engine.is_available(), "needs the tree-sitter and tree-sitter-cpp packages")
+@unittest.skipUnless(tree_sitter_engine.unavailable() is None, "needs the tree-sitter and tree-sitter-cpp packages")
 class TreeSitterEngineTest(EngineCases, unittest.TestCase):
     engine = Engine.TREE_SITTER
 
@@ -183,7 +183,7 @@ class TreeSitterEngineTest(EngineCases, unittest.TestCase):
         self.assertEqual(self.summary(source), [(3, "*", "/")])
 
 
-@unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
+@unittest.skipUnless(cppcheck_engine.unavailable() is None, "needs cppcheck 2.13 or later on PATH")
 class CppcheckEngineTest(EngineCases, unittest.TestCase):
     engine = Engine.CPPCHECK
 
@@ -791,10 +791,65 @@ class CppcheckRunTest(unittest.TestCase):
         self.assertEqual(self.run_dump(b"<dumps/>", stderr=CPPCHECK_STDERR.splitlines(keepends=True)[0]), "<dumps/>")
 
 
+class CppcheckVersionTest(unittest.TestCase):
+    """Whether the engine can use the cppcheck on PATH: older versions than 2.13 lose mutants without a word (#143)."""
+
+    def unavailable(self, version: str | None) -> str | None:
+        """What the engine says of a cppcheck whose `--version` prints `version`, or of none when it is None."""
+        printed = subprocess.CompletedProcess([], 0, f"{version}\n", "")
+        missing = OSError("no such file") if version is None else None
+        with mock.patch(
+            "mutant_strain.cppcheck_engine.subprocess.run", return_value=printed, side_effect=missing
+        ) as run:
+            problem = cppcheck_engine.unavailable()
+        run.assert_called_once_with(["cppcheck", "--version"], capture_output=True, text=True, check=False)
+        return problem
+
+    def test_cppcheck_2_13_and_later_are_supported(self) -> None:
+        for version in ("Cppcheck 2.13.0", "Cppcheck 2.20.0", "Cppcheck 2.23.0", "Cppcheck 2.24 dev", "Cppcheck 3.0"):
+            with self.subTest(version=version):
+                self.assertIsNone(self.unavailable(version))
+
+    def test_an_older_cppcheck_is_refused_with_what_it_says_it_is(self) -> None:
+        for version in ("Cppcheck 2.12.1", "Cppcheck 2.9", "Cppcheck 1.90"):
+            with self.subTest(version=version):
+                self.assertEqual(
+                    self.unavailable(version),
+                    f'the cppcheck engine needs cppcheck 2.13 or later: `cppcheck --version` says "{version}"',
+                )
+
+    def test_a_version_that_cannot_be_read_is_refused(self) -> None:
+        for version in ("Cppcheck Premium 25.6.0", ""):
+            with self.subTest(version=version):
+                self.assertEqual(
+                    self.unavailable(version),
+                    f'the cppcheck engine needs cppcheck 2.13 or later: `cppcheck --version` says "{version}"',
+                )
+
+    def test_no_cppcheck_on_path_is_missing(self) -> None:
+        self.assertEqual(self.unavailable(None), "the cppcheck engine needs cppcheck on PATH")
+
+
+class TreeSitterAvailabilityTest(unittest.TestCase):
+    def test_the_engine_needs_both_packages(self) -> None:
+        for missing in ("tree_sitter", "tree_sitter_cpp"):
+            with self.subTest(missing=missing):
+                with mock.patch(
+                    "mutant_strain.tree_sitter_engine.importlib.util.find_spec",
+                    side_effect=lambda name, missing=missing: None if name == missing else mock.sentinel.spec,
+                ):
+                    self.assertEqual(tree_sitter_engine.unavailable(), tree_sitter_engine.MISSING)
+        with mock.patch(
+            "mutant_strain.tree_sitter_engine.importlib.util.find_spec", return_value=mock.sentinel.spec
+        ) as find_spec:
+            self.assertIsNone(tree_sitter_engine.unavailable())
+        self.assertEqual([call.args[0] for call in find_spec.call_args_list], ["tree_sitter", "tree_sitter_cpp"])
+
+
 class ResolveEngineTest(unittest.TestCase):
     def available(self, cppcheck: bool, tree_sitter: bool) -> None:
         for module, available in ((cppcheck_engine, cppcheck), (tree_sitter_engine, tree_sitter)):
-            patcher = mock.patch.object(module, "is_available", return_value=available)
+            patcher = mock.patch.object(module, "unavailable", return_value=None if available else module.MISSING)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -805,8 +860,8 @@ class ResolveEngineTest(unittest.TestCase):
                 self.assertIs(resolve_engine(Engine.AUTO), Engine.TREE_SITTER)
 
     def test_auto_takes_the_lexer_without_tree_sitter_and_never_cppcheck(self) -> None:
-        # On real projects cppcheck finds fewer of the mutants that compile than the lexer does, and it cannot parse
-        # a third of the files, so being installed does not make it the choice.
+        # cppcheck is the engine of those who ask for it (#67): it reads every header that a file includes, and it
+        # stops a run at a file that it cannot parse, so being installed does not make it the choice.
         for cppcheck in (True, False):
             with self.subTest(cppcheck=cppcheck):
                 self.available(cppcheck=cppcheck, tree_sitter=False)
@@ -827,12 +882,26 @@ class ResolveEngineTest(unittest.TestCase):
             self.assertEqual(str(refused.exception), missing)
         self.assertIs(resolve_engine(Engine.LEXER), Engine.LEXER)
 
+    def test_a_requested_engine_that_cannot_run_is_refused_with_why(self) -> None:
+        old = 'the cppcheck engine needs cppcheck 2.13 or later: `cppcheck --version` says "Cppcheck 2.9"'
+        with (
+            mock.patch.object(cppcheck_engine, "unavailable", return_value=old),
+            self.assertRaises(EngineError) as refused,
+        ):
+            resolve_engine(Engine.CPPCHECK)
+        self.assertEqual(str(refused.exception), old)
+
+    def parser(self, *sites: OperatorSite) -> mock.Mock:
+        """An engine that parses, can run, and finds `sites`."""
+        parser = mock.Mock()
+        parser.unavailable.return_value = None
+        parser.operator_sites.return_value = list(sites)
+        return parser
+
     def test_the_engine_that_parses_is_given_the_source_and_how_the_build_reads_it(self) -> None:
-        self.available(cppcheck=True, tree_sitter=True)
         preprocessing = Preprocessing((Path("/s"),), ("-DA=1",), is_c=False)
         for engine in (Engine.CPPCHECK, Engine.TREE_SITTER):
-            parser = mock.Mock()
-            parser.operator_sites.return_value = [OperatorSite("<", 1, 3, 2)]
+            parser = self.parser(OperatorSite("<", 1, 3, 2))
             with self.subTest(engine=engine), mock.patch.dict(mutators.PARSING_ENGINES, {engine: parser}):
                 self.assertEqual(operator_sites(engine, "a < b", preprocessing), [OperatorSite("<", 1, 3, 2)])
                 self.assertEqual(operator_sites(engine, "a < b"), [OperatorSite("<", 1, 3, 2)])
@@ -841,27 +910,21 @@ class ResolveEngineTest(unittest.TestCase):
                 )
 
     def test_what_an_engine_that_parses_takes_for_a_shift_is_left_out_when_it_writes_to_a_stream(self) -> None:
-        self.available(cppcheck=True, tree_sitter=True)
-        parser = mock.Mock()
-        parser.operator_sites.return_value = [OperatorSite("<<", 1, 5, 4), OperatorSite("+", 1, 10, 9)]
+        parser = self.parser(OperatorSite("<<", 1, 5, 4), OperatorSite("+", 1, 10, 9))
         with mock.patch.dict(mutators.PARSING_ENGINES, {Engine.TREE_SITTER: parser}):
             self.assertEqual(operator_sites(Engine.TREE_SITTER, "out << a + b;"), [OperatorSite("+", 1, 10, 9)])
 
     def test_what_an_engine_that_parses_takes_for_a_sum_is_left_out_when_an_operand_is_a_string_literal(self) -> None:
-        self.available(cppcheck=True, tree_sitter=True)
-        parser = mock.Mock()
-        parser.operator_sites.return_value = [OperatorSite("+", 1, 10, 9), OperatorSite("+", 1, 21, 20)]
+        parser = self.parser(OperatorSite("+", 1, 10, 9), OperatorSite("+", 1, 21, 20))
         with mock.patch.dict(mutators.PARSING_ENGINES, {Engine.TREE_SITTER: parser}):
             sites = operator_sites(Engine.TREE_SITTER, 's = "a " + b; t = c + d;')
         self.assertEqual(sites, [OperatorSite("+", 1, 21, 20)])
 
     def test_a_site_is_a_token_of_the_compiled_code_with_the_text_of_the_site(self) -> None:
-        self.available(cppcheck=True, tree_sitter=True)
         source = 'ADD("a + b", c + d) /* e + f */ <= g;'
         in_a_string, in_the_code, in_a_comment = (OperatorSite("+", 1, column, column - 1) for column in (8, 16, 26))
         half_an_operator = OperatorSite("<", 1, 33, 32)
-        parser = mock.Mock()
-        parser.operator_sites.return_value = [in_a_string, in_the_code, in_a_comment, half_an_operator]
+        parser = self.parser(in_a_string, in_the_code, in_a_comment, half_an_operator)
         with mock.patch.dict(mutators.PARSING_ENGINES, {Engine.CPPCHECK: parser}):
             self.assertEqual(operator_sites(Engine.CPPCHECK, source), [in_the_code])
 

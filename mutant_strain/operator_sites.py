@@ -39,9 +39,9 @@ class Preprocessing:
 class ParsingEngine(Protocol):
     """A mutation engine that parses sources, as a module such as cppcheck_engine provides it."""
 
-    MISSING: str
-
-    def is_available(self) -> bool: ...
+    def unavailable(self) -> str | None:
+        """Why the engine cannot run here, or None when it can."""
+        ...
 
     def operator_sites(self, source: str, preprocessing: Preprocessing | None = None) -> list[OperatorSite]: ...
 
