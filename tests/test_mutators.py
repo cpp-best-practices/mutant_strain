@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from mutant_strain.config import DEFAULT_ASSERTIONS
 from mutant_strain.mutators import Mutant, Suppressions, apply_mutant, generate_mutants, mutants_at, suppressions
 from mutant_strain.operator_sites import OperatorSite
+from mutant_strain.replacements import EFFECTIVENESS, OPERATOR_CLASSES
 
 from .tools import OPERATORS_ONLY
 
@@ -163,9 +164,27 @@ class GenerateMutantsTest(unittest.TestCase):
         mutant = generate_mutants("f.cpp", "int x;\n  y == z;")[0]
         self.assertEqual((mutant.line, mutant.column, mutant.end_column, mutant.offset), (2, 5, 7, 11))
 
+    def test_where_max_per_line_leaves_mutants_out_those_of_the_most_effective_classes_stay(self) -> None:
+        mutants = generate_mutants("f.cpp", "c + d < e;", max_per_line=2, operators=("aor", "ror"))
+        self.assertEqual([(mutant.operator, mutant.replacement) for mutant in mutants], [("ror", "<="), ("ror", ">=")])
+
+    def test_a_skipped_statement_stays_before_an_arithmetic_operator_in_it(self) -> None:
+        [mutant] = generate_mutants("f.cpp", "void f() { total = c + d; }", max_per_line=1, operators=("aor", "sdl"))
+        self.assertEqual(mutant.operator, "sdl")
+
+    def test_of_classes_of_one_rank_the_mutants_of_operators_stay_before_those_of_statements(self) -> None:
+        [mutant] = generate_mutants("f.cpp", "void f() { ok = a < b; }", max_per_line=1, operators=("ror", "sdl"))
+        self.assertEqual((mutant.operator, mutant.replacement), ("ror", "<="))
+
     def test_max_per_line(self) -> None:
         mutants = generate_mutants("f.cpp", "a < b && c < d;\ne + f;", max_per_line=2)
         self.assertEqual([(mutant.line, mutant.replacement) for mutant in mutants], [(1, "<="), (1, ">="), (2, "-")])
+
+
+class EffectivenessTest(unittest.TestCase):
+    def test_each_class_has_one_rank(self) -> None:
+        ranked = [operator_class for rank in EFFECTIVENESS for operator_class in rank]
+        self.assertCountEqual(ranked, OPERATOR_CLASSES)
 
 
 class MutantIdTest(unittest.TestCase):

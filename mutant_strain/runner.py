@@ -60,6 +60,7 @@ from .mutators import (
     resolve_engine,
     suppressions,
 )
+from .replacements import RANKS
 from .statements import StatementSite, is_c_source, statement_sites
 from .operator_sites import EngineError, OperatorSite
 from .vendored import count_by_bundled_folder
@@ -143,7 +144,7 @@ class RunOptions:
     since: str | None = None
     skip_killed: bool = False
     strategy: Strategy = Strategy.PER_MUTANT
-    order: Order = Order.COST
+    order: Order = Order.EFFECTIVENESS
     build_cache: bool = True
     compile_time: bool = False
     engine: Engine = Engine.AUTO
@@ -238,12 +239,18 @@ def mutant_cost(entry: CoveredMutant, build_times: BuildTimes) -> tuple[float, .
     return build_times.cost(entry.planned.mutant.file, entry.units, sum(test.duration for test in entry.tests))
 
 
+def ranked(order: Order, mutant: Mutant) -> tuple[int, ...]:
+    """For `Order.EFFECTIVENESS` the rank of the class of `mutant`, which sorts before its cost, and nothing else."""
+    return (RANKS[mutant.operator],) if order is Order.EFFECTIVENESS else ()
+
+
 def order_mutants(covered: Sequence[CoveredMutant], order: Order, build_times: BuildTimes) -> list[CoveredMutant]:
-    """By file and offset, then for `Order.COST` the cheapest first, so an interrupted run has covered the most."""
+    """By file and offset, then for `Order.COST` the cheapest first, so an interrupted run has covered the most, and
+    for `Order.EFFECTIVENESS` the most effective classes first and the cheapest first within a rank."""
     ordered = sorted(covered, key=lambda entry: by_source(entry.planned))
     if order is Order.SOURCE:
         return ordered
-    return sorted(ordered, key=lambda entry: mutant_cost(entry, build_times))
+    return sorted(ordered, key=lambda entry: (*ranked(order, entry.planned.mutant), *mutant_cost(entry, build_times)))
 
 
 def order_planned(
@@ -256,7 +263,10 @@ def order_planned(
     ordered = sorted(planned, key=by_source)
     if order is Order.SOURCE:
         return ordered
-    return sorted(ordered, key=lambda entry: build_times.build_cost(entry.mutant.file, units(entry)))
+    return sorted(
+        ordered,
+        key=lambda entry: (*ranked(order, entry.mutant), build_times.build_cost(entry.mutant.file, units(entry))),
+    )
 
 
 def mutants_note(file: str, mutants: Sequence[Mutant], units: Collection[int]) -> str:

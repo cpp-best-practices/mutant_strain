@@ -743,6 +743,16 @@ class PlanTest(unittest.TestCase):
 
         self.assertEqual([entry.mutant for entry in planned], [self.fast, self.slow])
 
+    def test_by_effectiveness_the_mutants_of_the_most_effective_class_come_first_however_long_they_build(self) -> None:
+        self.runner.build_times = BuildTimes()
+        self.runner.build_times.observe("src/a.cpp", 5.0)
+        self.runner.build_times.observe("src/b.cpp", 1.0)
+        self.fast = replace(self.fast, operator="aor", original="+", replacement="-")
+
+        planned = self.plan_test(Order.EFFECTIVENESS, {"a.cpp of ['unit_tests']": 1, "b.cpp of ['unit_tests']": 1})
+
+        self.assertEqual([entry.mutant for entry in planned], [self.slow, self.fast])
+
     def test_a_test_with_nothing_to_mutate_gets_a_note_that_says_so(self) -> None:
         self.assertEqual(self.runner.plan_mutants([], ["unit_tests"]), [])
         self.console.note.assert_called_once_with("no mutants on the lines this test executes")
@@ -863,7 +873,10 @@ class MutantsForTest(unittest.TestCase):
         text = "int f(int a) { return a + 1 & 3; }\nint g(int a) { return a - 1; }\n"
         mutants = self.mutants(RunOptions(Path("/work/build"), max_per_line=1), Config(), "src/a.cpp", text, [1, 2])
 
-        self.assertEqual([(mutant.line, mutant.replacement) for mutant in mutants], [(1, "-"), (2, "+")])
+        # A returned value ranks above an arithmetic operator.
+        self.assertEqual(
+            [(mutant.line, mutant.replacement) for mutant in mutants], [(1, "(a + 1 & 3) == 0"), (2, "(a - 1) == 0")]
+        )
 
 
 class FindSitesTest(unittest.TestCase):
@@ -2406,6 +2419,19 @@ class OrderTest(unittest.TestCase):
         # The header builds in 6s and its test takes 0.1s; the slowest mutant of a.cpp builds in 2s and tests 11.5s.
         ordered = order_mutants([header, *self.planned], Order.COST, builds)
         self.assertEqual(ordered, [self.leaf, self.other, header, self.central])
+
+    def test_cost_order_runs_a_cheap_mutant_of_a_less_effective_class_first(self) -> None:
+        cheap = covered(Mutant("src/b.cpp", 3, 5, 20, "aor", "+", "-"), 0.1)
+        ordered = order_mutants([*self.planned, cheap], Order.COST, BuildTimes())
+        self.assertEqual(ordered, [cheap, self.leaf, self.other, self.central])
+
+    def test_effectiveness_order_runs_the_most_effective_classes_first_and_the_cheapest_first_within_a_rank(
+        self,
+    ) -> None:
+        cheap = covered(Mutant("src/b.cpp", 3, 5, 20, "aor", "+", "-"), 0.1)
+        ordered = order_mutants([*self.planned, cheap], Order.EFFECTIVENESS, BuildTimes())
+        # `ror` and `lcr` rank above `aor`, whose cheapest mutant comes first by cost.
+        self.assertEqual(ordered, [self.leaf, self.other, cheap, self.central])
 
     def test_source_order_keeps_file_and_offset_order(self) -> None:
         ordered = order_mutants([self.other, self.leaf, self.central], Order.SOURCE, BuildTimes())

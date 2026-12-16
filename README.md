@@ -473,7 +473,7 @@ mutant_strain run --safety-nets=warn
 | `--strategy {per-test,per-mutant}` | `per-mutant` | Per-mutant (build each mutant once and run the tests that cover it until one detects it) or per-test (build each mutant again for each test, which shows every test that detects it) |
 | `-j N`, `--jobs N` | `1` | Run up to N of the tests covering a mutant at once; not with --strategy per-test |
 | `--skip-killed` |  | With --strategy per-test, skip mutants an earlier test already killed; a test that was not given every mutant then has no score of its own |
-| `--order {cost,source}` | `cost` | Cost (the cheapest mutants first: those that rebuild the fewest translation units, then those with the fastest tests) or source (by file and offset) |
+| `--order {effectiveness,cost,source}` | `effectiveness` | Effectiveness (the classes whose survivors most often show a gap in the tests first, and the cheapest mutants first within a rank), cost (the cheapest mutants first: those that rebuild the fewest translation units, then those with the fastest tests) or source (by file and offset) |
 | `--compile-time` |  | Also mutate constexpr and consteval code no test executes, in every file a test program is compiled from; a failed static_assert kills the mutant |
 | `--no-build-cache` |  | Forget mutants earlier runs at this commit found to break the build, and do not remember new ones |
 | `--engine {auto,cppcheck,tree-sitter,lexer}` | `auto` | Mutation engine: auto (tree-sitter when it is installed, the lexer otherwise), cppcheck, tree-sitter or lexer |
@@ -482,7 +482,7 @@ mutant_strain run --safety-nets=warn
 | `--safety-nets {error,warn,ignore}` |  | One level for every safety net, in place of its default and of what mutant_strain.toml says |
 | `--threshold PERCENT` |  | Exit non-zero below this score |
 | `--strict` |  | Abort if any test is excluded |
-| `--max-per-line N` |  | Cap mutants per source line |
+| `--max-per-line N` |  | Cap mutants per source line, keeping those of the most effective classes |
 | `--resume` |  | Continue an interrupted run |
 | `--all` |  | Show every survivor, not just the top actions |
 | `--report-dir REPORT_DIR` | `mutant_strain-report` | Where reports are written |

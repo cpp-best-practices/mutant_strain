@@ -11,8 +11,11 @@ from collections.abc import Sequence
 
 
 class Order(enum.StrEnum):
-    """cost runs the cheapest mutants first; source keeps the order of files and offsets, for reproducibility."""
+    """effectiveness runs the classes whose survivors most often show a gap in the tests first, and the cheapest
+    mutants first within a rank; cost runs the cheapest mutants first; source keeps the order of files and offsets,
+    for reproducibility."""
 
+    EFFECTIVENESS = "effectiveness"
     COST = "cost"
     SOURCE = "source"
 

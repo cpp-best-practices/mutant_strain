@@ -1263,13 +1263,14 @@ class EndToEndTest(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             runner.run()
 
-        self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES[:3])
+        # The most effective classes run first: the two mutants of `ror` and the one of `lcr`, which survive.
+        self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES[1:4])
         events = [json.loads(line) for line in (self.report_dir / "events.jsonl").read_text().splitlines()]
         self.assertEqual(events[-1]["event"], "interrupted")
-        self.assertEqual(events[-1]["score"], 1 / 3)
+        self.assertEqual(events[-1]["score"], 0.0)
         transcript = console.transcript.getvalue()
-        self.assertIn("▸ Survivors (2)", transcript)
-        self.assertIn("mutation score 33.3%", transcript)
+        self.assertIn("▸ Survivors (3)", transcript)
+        self.assertIn("mutation score 0.0%", transcript)
         self.assertIn("interrupted after", transcript)
         self.assertEqual(console.finished_runs, 0)
         self.assertEqual((self.root / "src" / "sample.cpp").read_bytes(), self.original_source)
