@@ -1,4 +1,5 @@
 import subprocess
+import tempfile
 import unittest
 from html import escape
 from pathlib import Path
@@ -7,7 +8,7 @@ from unittest import mock
 
 from mutant_strain import NAME, cppcheck_engine, mutators, tree_sitter_engine
 from mutant_strain.mutators import Engine, apply_mutant, generate_mutants, operator_sites, resolve_engine
-from mutant_strain.operator_sites import EngineError, OperatorSite
+from mutant_strain.operator_sites import EngineError, OperatorSite, Preprocessing
 
 from .tools import OPERATORS_ONLY
 
@@ -236,6 +237,43 @@ class CppcheckEngineTest(EngineCases, unittest.TestCase):
         source = "int g(int a, int b) { return a * b; }\nint f(int a) { LOG_DEBUG(a) return a + 1; }\n"
         with self.assertRaisesRegex(EngineError, "unknownMacro"):
             generate_mutants("f.cpp", source, engine=self.engine)
+
+    def sites_with_headers(self, source: str, headers: dict[str, str], *definitions: str) -> list[tuple[int, str]]:
+        """The sites of `source` when the build gives cppcheck the folder of `headers` and `definitions`."""
+        with tempfile.TemporaryDirectory() as directory:
+            for name, text in headers.items():
+                (Path(directory) / name).write_text(text)
+            preprocessing = Preprocessing((Path(directory),), definitions, is_c=False)
+            return [(site.line, site.text) for site in operator_sites(self.engine, source, preprocessing)]
+
+    def test_a_macro_that_a_header_of_the_build_defines_is_known(self) -> None:
+        source = '#include "log.h"\nint f(int a) { LOG_DEBUG(a) return a + 1; }\n'
+        self.assertEqual(self.sites_with_headers(source, {"log.h": "#define LOG_DEBUG(x)\n"}), [(2, "+")])
+
+    def test_a_type_that_a_header_of_the_build_names_rules_out_a_replacement(self) -> None:
+        header = "#include <string>\nusing Text = std::string;\n"
+        source = (
+            '#include "text.h"\nText join(Text a, Text b) { return a + b; }\nint sum(int a, int b) { return a + b; }\n'
+        )
+        self.assertEqual(self.sites_with_headers(source, {"text.h": header}), [(3, "+")])
+
+    def test_a_test_of_what_the_compiler_supports_says_that_it_does_not(self) -> None:
+        header = (
+            "#if defined(__has_cpp_attribute) && __has_cpp_attribute(gnu::lifetimebound)\n"
+            "#define BOUND [[gnu::lifetimebound]]\n"
+            "#elif __has_builtin(__builtin_expect) || __has_feature(cxx_rtti) || __has_include_next(<limits.h>)\n"
+            "#define BOUND [[clang::lifetimebound]]\n"
+            "#else\n"
+            "#define BOUND\n"
+            "#endif\n"
+        )
+        source = '#include "bound.h"\nconst int& first(const int& a BOUND, int b) { return a < b ? a : b; }\n'
+        self.assertEqual(self.sites_with_headers(source, {"bound.h": header}, "-DA=1"), [(2, "<")])
+
+    def test_a_header_that_cppcheck_cannot_parse_is_named(self) -> None:
+        source = '#include "config.h"\nint sum(int a, int b) { return a + b; }\n'
+        with self.assertRaisesRegex(EngineError, r"config\.h:2: #error \"no platform\" \[preprocessorErrorDirective\]"):
+            self.sites_with_headers(source, {"config.h": '#ifndef PLATFORM\n#error "no platform"\n#endif\n'}, "-DA=1")
 
 
 DUMP = """<?xml version="1.0"?>
@@ -603,17 +641,20 @@ class CppcheckUnexploredBranchTest(unittest.TestCase):
         self.assertEqual(placed(cppcheck_engine.sites_from_dump(dump, BRANCHES)), [])
 
 
+SCRATCH_SOURCE = "/scratch/mutant_strain-cppcheck-x/source.cpp"
 CPPCHECK_STDERR = (
-    "3\tmismatchingContainerExpression\tIterators to containers from different expressions are used together.\n"
-    "528\tsyntaxError\tsyntax error\n"
-    "12\tunknownMacro\tThere is an unknown macro here somewhere. If LOG is a macro then please configure it.\n"
+    f"{SCRATCH_SOURCE}\t3\tmismatchingContainerExpression\tIterators to containers from different expressions are "
+    "used together.\n"
+    f"{SCRATCH_SOURCE}\t528\tsyntaxError\tsyntax error\n"
+    f"{SCRATCH_SOURCE}\t12\tunknownMacro\tThere is an unknown macro here somewhere. If LOG is a macro then please "
+    "configure it.\n"
 )
 
 
 class CppcheckParseFailureTest(unittest.TestCase):
     def test_parse_failures_are_reported(self) -> None:
         self.assertEqual(
-            cppcheck_engine.parse_failures(CPPCHECK_STDERR),
+            cppcheck_engine.parse_failures(CPPCHECK_STDERR, SCRATCH_SOURCE),
             [
                 "line 528: syntax error [syntaxError]",
                 "line 12: There is an unknown macro here somewhere. If LOG is a macro then please configure it. "
@@ -624,9 +665,9 @@ class CppcheckParseFailureTest(unittest.TestCase):
     def test_an_error_directive_that_stops_the_only_configuration_is_a_failure(self) -> None:
         # cppcheck 2.19 says this only when the file reaches `#error` read alone; a configuration that reaches one
         # among others is left out without a word.
-        stderr = '3\tpreprocessorErrorDirective\t#error "headers of different versions are mixed"\n'
+        stderr = f'{SCRATCH_SOURCE}\t3\tpreprocessorErrorDirective\t#error "headers of different versions are mixed"\n'
         self.assertEqual(
-            cppcheck_engine.parse_failures(stderr),
+            cppcheck_engine.parse_failures(stderr, SCRATCH_SOURCE),
             ['line 3: #error "headers of different versions are mixed" [preprocessorErrorDirective]'],
         )
 
@@ -635,15 +676,40 @@ class CppcheckParseFailureTest(unittest.TestCase):
         dump = '<?xml version="1.0"?>\n<dumps language="cpp">\n<rawtokens/>\n</dumps>\n'
         self.assertEqual(cppcheck_engine.sites_from_dump(dump, "// nothing to mutate\n"), [])
 
+    def test_a_failure_in_a_header_names_the_header(self) -> None:
+        stderr = "/s/my include/json/config.h\t78\tsyntaxError\tfailed to evaluate #if condition\n"
+        self.assertEqual(
+            cppcheck_engine.parse_failures(stderr, SCRATCH_SOURCE),
+            ["/s/my include/json/config.h:78: failed to evaluate #if condition [syntaxError]"],
+        )
+
+    def test_a_message_that_quotes_a_tab_keeps_it(self) -> None:
+        stderr = f"{SCRATCH_SOURCE}\t4\tsyntaxError\tsyntax error: '\tA'\n"
+        self.assertEqual(
+            cppcheck_engine.parse_failures(stderr, SCRATCH_SOURCE), ["line 4: syntax error: '\tA' [syntaxError]"]
+        )
+
     def test_findings_alone_are_not_failures(self) -> None:
-        self.assertEqual(cppcheck_engine.parse_failures(CPPCHECK_STDERR.splitlines(keepends=True)[0]), [])
+        first = CPPCHECK_STDERR.splitlines(keepends=True)[0]
+        self.assertEqual(cppcheck_engine.parse_failures(first, SCRATCH_SOURCE), [])
+
+
+TEMPLATE = "--template={file}\t{line}\t{id}\t{message}"
 
 
 class CppcheckRunTest(unittest.TestCase):
     """How cppcheck is run and what is made of its answer, with a stand-in for the program."""
 
-    def run_dump(self, dump: bytes | None, stderr: str = "", exit_code: int = 0, source: str = "int a;\n") -> str:
-        """What `run_dump` returns when cppcheck writes `dump` (None: nothing) beside the source and says `stderr`."""
+    def run_dump(
+        self,
+        dump: bytes | None,
+        stderr: str = "",
+        exit_code: int = 0,
+        source: str = "int a;\n",
+        preprocessing: Preprocessing | None = None,
+    ) -> str:
+        """What `run_dump` returns when cppcheck writes `dump` (None: nothing) beside the source and says `stderr`,
+        where it names the source `SCRATCH_SOURCE`."""
 
         def stand_in(command: list[str], **options: object) -> subprocess.CompletedProcess[str]:
             self.command, self.options = command, options
@@ -651,10 +717,10 @@ class CppcheckRunTest(unittest.TestCase):
             self.written = self.path.read_bytes()
             if dump is not None:
                 self.path.with_name(self.path.name + ".dump").write_bytes(dump)
-            return subprocess.CompletedProcess(command, exit_code, "", stderr)
+            return subprocess.CompletedProcess(command, exit_code, "", stderr.replace(SCRATCH_SOURCE, str(self.path)))
 
         with mock.patch("mutant_strain.cppcheck_engine.subprocess.run", side_effect=stand_in):
-            return cppcheck_engine.run_dump(source)
+            return cppcheck_engine.run_dump(source, preprocessing)
 
     def test_the_source_is_analysed_alone_in_a_scratch_folder_that_is_removed(self) -> None:
         self.assertEqual(self.run_dump(b"<dumps/>"), "<dumps/>")
@@ -663,9 +729,41 @@ class CppcheckRunTest(unittest.TestCase):
         self.assertFalse(self.path.parent.exists())
         self.assertEqual(
             self.command,
-            ["cppcheck", "--dump", "--quiet", "--language=c++", "--template={line}\t{id}\t{message}", str(self.path)],
+            ["cppcheck", "--dump", "--quiet", "--language=c++", TEMPLATE, str(self.path)],
         )
         self.assertEqual(self.options, {"capture_output": True, "text": True, "check": False})
+
+    def test_a_cxx_unit_of_the_build_is_read_as_cxx(self) -> None:
+        self.run_dump(b"<dumps/>", preprocessing=Preprocessing((Path("/s/src"),), (), is_c=False))
+        self.assertIn("--language=c++", self.command)
+
+    def test_the_sites_come_from_the_dump_of_the_source_as_the_build_reads_it(self) -> None:
+        preprocessing = Preprocessing((Path("/s/src"),), ("-DA=1",), is_c=False)
+        with mock.patch.object(cppcheck_engine, "run_dump", return_value=DUMP) as run_dump:
+            sites = cppcheck_engine.operator_sites(DUMP_SOURCE, preprocessing)
+        run_dump.assert_called_once_with(DUMP_SOURCE, preprocessing)
+        self.assertEqual(sites, cppcheck_engine.sites_from_dump(DUMP, DUMP_SOURCE))
+        self.assertNotEqual(sites, [])
+
+    def test_the_build_gives_cppcheck_its_folders_of_headers_its_macros_and_its_language(self) -> None:
+        preprocessing = Preprocessing((Path("/s/src"), Path("/s/include")), ("-DA=1", "-DB="), is_c=True)
+        self.run_dump(b"<dumps/>", preprocessing=preprocessing)
+        self.assertEqual(
+            self.command,
+            [
+                "cppcheck",
+                "--dump",
+                "--quiet",
+                "--language=c",
+                TEMPLATE,
+                "-I/s/src",
+                "-I/s/include",
+                "-DA=1",
+                "-DB=",
+                *cppcheck_engine.FEATURE_TESTS,
+                str(self.path),
+            ],
+        )
 
     def test_bytes_that_are_not_text_reach_cppcheck_and_come_back_as_they_were(self) -> None:
         # A source in another encoding is read with its odd bytes kept, and must be written and read the same way.
@@ -729,14 +827,18 @@ class ResolveEngineTest(unittest.TestCase):
             self.assertEqual(str(refused.exception), missing)
         self.assertIs(resolve_engine(Engine.LEXER), Engine.LEXER)
 
-    def test_the_engine_that_parses_is_given_the_source(self) -> None:
+    def test_the_engine_that_parses_is_given_the_source_and_how_the_build_reads_it(self) -> None:
         self.available(cppcheck=True, tree_sitter=True)
+        preprocessing = Preprocessing((Path("/s"),), ("-DA=1",), is_c=False)
         for engine in (Engine.CPPCHECK, Engine.TREE_SITTER):
             parser = mock.Mock()
             parser.operator_sites.return_value = [OperatorSite("<", 1, 3, 2)]
             with self.subTest(engine=engine), mock.patch.dict(mutators.PARSING_ENGINES, {engine: parser}):
+                self.assertEqual(operator_sites(engine, "a < b", preprocessing), [OperatorSite("<", 1, 3, 2)])
                 self.assertEqual(operator_sites(engine, "a < b"), [OperatorSite("<", 1, 3, 2)])
-                parser.operator_sites.assert_called_once_with("a < b")
+                self.assertEqual(
+                    parser.operator_sites.call_args_list, [mock.call("a < b", preprocessing), mock.call("a < b", None)]
+                )
 
     def test_what_an_engine_that_parses_takes_for_a_shift_is_left_out_when_it_writes_to_a_stream(self) -> None:
         self.available(cppcheck=True, tree_sitter=True)

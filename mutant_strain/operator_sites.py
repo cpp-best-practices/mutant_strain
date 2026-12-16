@@ -2,6 +2,7 @@
 
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 SOURCE_ENCODING = "utf-8"
@@ -24,6 +25,17 @@ class OperatorSite:
     negates: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class Preprocessing:
+    """What the build gives the preprocessor for a source: where it looks for headers, and which macros it defines."""
+
+    # The folder of the source first, where `#include "name"` looks first, then the folders that the build names.
+    include_dirs: tuple[Path, ...]
+    # Each macro as `-DNAME=VALUE`: those that the compiler defines with the options of the build, `-D` and `-U` too.
+    definitions: tuple[str, ...]
+    is_c: bool
+
+
 class ParsingEngine(Protocol):
     """A mutation engine that parses sources, as a module such as cppcheck_engine provides it."""
 
@@ -31,7 +43,7 @@ class ParsingEngine(Protocol):
 
     def is_available(self) -> bool: ...
 
-    def operator_sites(self, source: str) -> list[OperatorSite]: ...
+    def operator_sites(self, source: str, preprocessing: Preprocessing | None = None) -> list[OperatorSite]: ...
 
 
 class LineIndex:

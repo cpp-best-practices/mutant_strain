@@ -30,6 +30,7 @@ from mutant_strain.build import (
     target_artifacts,
     whole_seconds,
 )
+from mutant_strain.operator_sites import Preprocessing
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample_project"
 
@@ -207,6 +208,93 @@ class LanguageTest(unittest.TestCase):
     def test_a_language_option_that_names_no_language_chooses_none(self) -> None:
         # A `-x` that ends the command leaves it to the name of the file, as a command without one does.
         self.assertTrue(CompileCommand(Path("/b"), Path("/s/a.c"), ("gcc", "-c", "a.c", "-x")).is_c())
+
+
+class PreprocessingTest(unittest.TestCase):
+    """What a compile command gives the preprocessor, for an engine that reads a source as the build does."""
+
+    def preprocessing(
+        self, *arguments: str, header: str | None = None, defined: str = "", exit_code: int = 0
+    ) -> Preprocessing | None:
+        """The preprocessing of `/s/src/a.cpp`, or of `header` that it includes, when the compiler that
+        `arguments` run prints `defined` for `-dM`."""
+        command = CompileCommand(Path("/b"), Path("/s/src/a.cpp"), (*arguments, "-c", "../s/src/a.cpp"))
+
+        def stand_in(run: list[str], **options: object) -> subprocess.CompletedProcess[str]:
+            self.compiler, self.options = run, options
+            return subprocess.CompletedProcess(run, exit_code, defined, "")
+
+        with mock.patch("mutant_strain.build.subprocess.run", side_effect=stand_in):
+            return command.preprocessing(command.file if header is None else Path(header))
+
+    def test_headers_are_looked_for_beside_the_file_first_then_where_the_build_looks(self) -> None:
+        options = ("-I/s/include", "-I", "gen", "-isystem", "/opt/x", "-iquote../q", "-idirafter", "late", "-O2")
+        preprocessing = self.preprocessing("g++", *options)
+        assert preprocessing is not None
+        expected = ["/s/src", "/s/include", "/b/gen", "/opt/x", "/q", "/b/late"]
+        self.assertEqual(preprocessing.include_dirs, tuple(map(Path, expected)))
+
+    def test_a_header_is_looked_for_beside_the_header_first(self) -> None:
+        preprocessing = self.preprocessing("g++", "-I/s/include", header="/s/include/lib/a.hpp")
+        assert preprocessing is not None
+        self.assertEqual(preprocessing.include_dirs, (Path("/s/include/lib"), Path("/s/include")))
+
+    def test_the_macros_are_those_the_compiler_defines_with_the_options_of_the_build(self) -> None:
+        defined = "#define __GNUC__ 15\n#define EMPTY \n#define SPACED a b\n#define TWICE(x) ((x) * 2)\n"
+        options = ("-DX=1", "-UY", "--coverage", "-MD", "-MF", "a.d", "-include", "pch.hpp", "-o", "a.o")
+        preprocessing = self.preprocessing("g++", *options, defined=defined)
+        assert preprocessing is not None
+        self.assertEqual(preprocessing.definitions, ("-D__GNUC__=15", "-DEMPTY=", "-DSPACED=a b"))
+        self.assertFalse(preprocessing.is_c)
+        self.assertEqual(self.compiler, ["g++", "-DX=1", "-UY", "--coverage", "-x", "c++", "-dM", "-E", "-"])
+        self.assertEqual(
+            self.options,
+            {"cwd": Path("/b"), "input": "", "capture_output": True, "text": True, "errors": "replace", "check": False},
+        )
+
+    def test_the_language_of_the_unit_is_the_language_of_its_macros(self) -> None:
+        for language in (("-x", "c"), ("-xc",)):
+            with self.subTest(language=language):
+                preprocessing = self.preprocessing("g++", *language, "-std=c11")
+                assert preprocessing is not None
+                self.assertTrue(preprocessing.is_c)
+                self.assertEqual(self.compiler, ["g++", "-std=c11", "-x", "c", "-dM", "-E", "-"])
+
+    def test_an_option_after_the_source_is_an_option_of_the_build(self) -> None:
+        command = CompileCommand(Path("/b"), Path("/s/src/a.cpp"), ("g++", "-c", "../s/src/a.cpp", "-DLATE=1"))
+        with mock.patch(
+            "mutant_strain.build.subprocess.run", return_value=subprocess.CompletedProcess([], 0, "", "")
+        ) as run:
+            command.preprocessing(command.file)
+        self.assertEqual(run.call_args.args[0], ["g++", "-DLATE=1", "-x", "c++", "-dM", "-E", "-"])
+
+    def test_a_compiler_that_cannot_say_which_macros_it_defines_gives_nothing(self) -> None:
+        self.assertIsNone(self.preprocessing("g++", "-fno-such-option", exit_code=1))
+        with mock.patch("mutant_strain.build.subprocess.run", side_effect=OSError("no such file")):
+            self.assertIsNone(compile_command().preprocessing(Path("/b/a.cpp")))
+
+
+@unittest.skipUnless(shutil.which("g++") and shutil.which("gcc"), "needs gcc and g++")
+class CompilerMacrosTest(unittest.TestCase):
+    def definitions(self, *arguments: str) -> tuple[str, ...]:
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / arguments[-1]
+            preprocessing = CompileCommand(Path(directory), file, arguments).preprocessing(file)
+        assert preprocessing is not None
+        return preprocessing.definitions
+
+    def test_the_definitions_of_the_build_are_among_the_macros(self) -> None:
+        definitions = self.definitions("g++", "-DLEVEL=2", "-D__OPTIMIZE__", "-U__OPTIMIZE__", "-c", "a.cpp")
+        self.assertIn("-DLEVEL=2", definitions)
+        self.assertFalse(any(definition.startswith("-D__OPTIMIZE__=") for definition in definitions))
+
+    def test_a_c_unit_has_the_macros_of_c(self) -> None:
+        self.assertTrue(
+            any(definition.startswith("-D__cplusplus=") for definition in self.definitions("g++", "-c", "a.cpp"))
+        )
+        self.assertFalse(
+            any(definition.startswith("-D__cplusplus=") for definition in self.definitions("gcc", "-c", "a.c"))
+        )
 
 
 class CoverageFlagsTest(unittest.TestCase):

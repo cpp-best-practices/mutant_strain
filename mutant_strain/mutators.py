@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 
 from . import cppcheck_engine, lexer_engine, tree_sitter_engine
 from .lexer import Token, TokenKind, closing_bracket, compiled, is_operator, nesting_change, tokenize
-from .operator_sites import EngineError, OperatorSite, ParsingEngine
+from .operator_sites import EngineError, OperatorSite, ParsingEngine, Preprocessing
 from .replacements import NEGATIONS, OPERATOR_CLASSES, RANKS, REPLACEMENTS
 from .statements import LEFT_AT_ONCE, STATEMENT_DELETION, StatementSite, is_c_source, statement_sites
 from .streams import SHIFTS, stream_operators
@@ -110,12 +110,18 @@ def _numbers_only(tokens: Sequence[Token], sites: list[OperatorSite]) -> list[Op
     return [site for site in sites if site.text not in ARITHMETIC or site.offset not in beside_a_string]
 
 
-def operator_sites(engine: Engine, source: str) -> list[OperatorSite]:
-    """The operators of `source` as `engine` finds them, without those that the tokens around them rule out."""
+def operator_sites(engine: Engine, source: str, preprocessing: Preprocessing | None = None) -> list[OperatorSite]:
+    """The operators of `source` as `engine` finds them, without those that the tokens around them rule out.
+
+    `preprocessing` says how the build reads `source`, for an engine that preprocesses it.
+    """
     resolved = resolve_engine(engine)
-    read = lexer_engine.operator_sites if resolved is Engine.LEXER else PARSING_ENGINES[resolved].operator_sites
+    if resolved is Engine.LEXER:
+        found = lexer_engine.operator_sites(source)
+    else:
+        found = PARSING_ENGINES[resolved].operator_sites(source, preprocessing)
     tokens = compiled(tokenize(source))
-    return _numbers_only(tokens, _shifts_only(tokens, _compiled_only(tokens, read(source))))
+    return _numbers_only(tokens, _shifts_only(tokens, _compiled_only(tokens, found)))
 
 
 def mutants_at(

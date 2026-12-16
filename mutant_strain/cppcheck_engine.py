@@ -1,12 +1,13 @@
 """The `cppcheck` engine: operators from the abstract syntax tree in cppcheck's `--dump` output.
 
-cppcheck reads a source alone, without the headers of the project, so it is the only engine that knows types and
-it knows only those of the standard library and of the source itself. Its types rule out an operator whose
-replacement cannot compile. Where a type is unknown `Type* name` is a product for it, so the lexer is asked whether
-a `*`, `&` or `&&` stands where a declarator does.
+cppcheck is the only engine that knows types: those of the standard library, of the source, and of the headers of
+the project when the build says where they are. Its types rule out an operator whose replacement cannot compile.
+Where a type is unknown `Type* name` is a product for it, so the lexer is asked whether a `*`, `&` or `&&` stands
+where a declarator does.
 
 The lexer also says where cppcheck cannot: cppcheck gives the arguments of a macro of the source the position of
-its call, and it is given no definitions, so the dump lacks the preprocessor branches that depend on them.
+its call, and the dump lacks the preprocessor branches that the build does not compile, or, read without the build,
+those that depend on a definition.
 """
 
 import shutil
@@ -21,7 +22,7 @@ from pathlib import Path
 from . import NAME, lexer_engine
 from .declarations import DECLARATORS
 from .lexer import Token, branch_points, closing_bracket, compiled, is_operator, tokenize
-from .operator_sites import SOURCE_ENCODING, SOURCE_ERRORS, EngineError, LineIndex, OperatorSite
+from .operator_sites import SOURCE_ENCODING, SOURCE_ERRORS, EngineError, LineIndex, OperatorSite, Preprocessing
 from .replacements import NEGATIONS, REPLACEMENTS, STEPS
 
 CPPCHECK = "cppcheck"
@@ -31,8 +32,9 @@ DUMP_SUFFIX = ".dump"
 MAIN_FILE_INDEX = "0"
 # One line per message on stderr: cppcheck still exits 0 and writes a dump when it cannot parse a configuration,
 # but leaves that configuration out of the dump, so only these messages tell a failed parse from a file without operators.
+# The file is that of the source, or that of a header of the project that it includes.
 FIELD_SEPARATOR = "\t"
-MESSAGE_TEMPLATE = FIELD_SEPARATOR.join(("{line}", "{id}", "{message}"))
+MESSAGE_TEMPLATE = FIELD_SEPARATOR.join(("{file}", "{line}", "{id}", "{message}"))
 # The ids of cppcheck's InternalError types, each of which means cppcheck gave up on a configuration, and of the
 # `#error` that stops the only configuration: a header that checks what was included before it, read alone.
 PARSE_FAILURE_IDS = frozenset(
@@ -48,38 +50,85 @@ PARSE_FAILURE_IDS = frozenset(
 )
 
 
+# The tests of what a compiler supports that cppcheck cannot evaluate, which it also evaluates after a `defined` that
+# says they are missing: each says that the feature is missing, so the header takes the way that needs none. They are
+# no macros, so the compiler does not list them with the others.
+FEATURE_TESTS = tuple(
+    f"-D{test}(x)=0"
+    for test in (
+        "__has_attribute",
+        "__has_builtin",
+        "__has_c_attribute",
+        "__has_constexpr_builtin",
+        "__has_cpp_attribute",
+        "__has_declspec_attribute",
+        "__has_embed",
+        "__has_extension",
+        "__has_feature",
+        "__has_include_next",
+        "__has_warning",
+        "__is_identifier",
+    )
+)
+
+
 def is_available() -> bool:
     return shutil.which(CPPCHECK) is not None
 
 
-def cppcheck_command(path: Path) -> list[str]:
-    return [CPPCHECK, "--dump", "--quiet", "--language=c++", f"--template={MESSAGE_TEMPLATE}", str(path)]
+def cppcheck_command(path: Path, preprocessing: Preprocessing | None = None) -> list[str]:
+    """The command that dumps `path`: read alone, as C++, or as the build reads it when `preprocessing` says how.
+
+    Given definitions, cppcheck reads only the configuration that they choose, which is the one that the build compiles.
+    """
+    if preprocessing is None:
+        return [CPPCHECK, "--dump", "--quiet", "--language=c++", f"--template={MESSAGE_TEMPLATE}", str(path)]
+    language = "c" if preprocessing.is_c else "c++"
+    folders = [f"-I{folder}" for folder in preprocessing.include_dirs]
+    settings = [*folders, *preprocessing.definitions, *FEATURE_TESTS]
+    return [
+        CPPCHECK,
+        "--dump",
+        "--quiet",
+        f"--language={language}",
+        f"--template={MESSAGE_TEMPLATE}",
+        *settings,
+        str(path),
+    ]
 
 
-def parse_failures(stderr: str) -> list[str]:
-    """cppcheck's reasons for giving up on a configuration, among the messages in `stderr`."""
+def parse_failures(stderr: str, source: str) -> list[str]:
+    """cppcheck's reasons for giving up on a configuration, among the messages in `stderr`.
+
+    A reason in a header that `source`, the file that cppcheck read, includes names that header.
+    """
     failures: list[str] = []
     for message in stderr.splitlines():
-        fields = message.split(FIELD_SEPARATOR, 2)
-        if len(fields) == 3 and fields[1] in PARSE_FAILURE_IDS:
-            line, failure_id, text = fields
-            failures.append(f"line {line}: {text} [{failure_id}]")
+        fields = message.split(FIELD_SEPARATOR, 3)
+        if len(fields) == 4 and fields[2] in PARSE_FAILURE_IDS:
+            file, line, failure_id, text = fields
+            where = f"line {line}" if file == source else f"{file}:{line}"
+            failures.append(f"{where}: {text} [{failure_id}]")
     return failures
 
 
-def run_dump(source: str) -> str:
-    """cppcheck's dump of `source`, analyzed alone in a scratch folder so the project is never touched."""
+def run_dump(source: str, preprocessing: Preprocessing | None = None) -> str:
+    """cppcheck's dump of `source`, analyzed in a scratch folder so the project is never touched.
+
+    `preprocessing` says how the build reads it; without it, cppcheck reads it alone.
+    """
     with tempfile.TemporaryDirectory(prefix=f"{NAME}-cppcheck-") as directory:
         path = Path(directory) / SOURCE_NAME
         path.write_bytes(source.encode(SOURCE_ENCODING, SOURCE_ERRORS))
         try:
-            result = subprocess.run(cppcheck_command(path), capture_output=True, text=True, check=False)
+            command = cppcheck_command(path, preprocessing)
+            result = subprocess.run(command, capture_output=True, text=True, check=False)
         except OSError as error:
             raise EngineError(f"{MISSING}: {error}") from error
         dump = path.with_name(path.name + DUMP_SUFFIX)
         if not dump.is_file():
             raise EngineError(f"cppcheck wrote no dump (exit code {result.returncode}): {result.stderr.strip()}")
-        failures = parse_failures(result.stderr)
+        failures = parse_failures(result.stderr, str(path))
         if failures:
             raise EngineError(f"cppcheck cannot parse it, {failures[0]}")
         return dump.read_bytes().decode(SOURCE_ENCODING, SOURCE_ERRORS)
@@ -269,5 +318,5 @@ def sites_from_dump(dump: str, source: str) -> list[OperatorSite]:
     return [sites[offset] for offset in sorted(sites)]
 
 
-def operator_sites(source: str) -> list[OperatorSite]:
-    return sites_from_dump(run_dump(source), source)
+def operator_sites(source: str, preprocessing: Preprocessing | None = None) -> list[OperatorSite]:
+    return sites_from_dump(run_dump(source, preprocessing), source)

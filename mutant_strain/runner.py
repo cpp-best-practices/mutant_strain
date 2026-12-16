@@ -62,7 +62,7 @@ from .mutators import (
 )
 from .replacements import RANKS
 from .statements import StatementSite, is_c_source, statement_sites
-from .operator_sites import EngineError, OperatorSite
+from .operator_sites import EngineError, OperatorSite, Preprocessing
 from .vendored import count_by_bundled_folder
 from .vendored import warning as bundled_code_warning
 from .html_report import html_report
@@ -344,6 +344,8 @@ class Runner:
         """What the build folder tells a run: the programs of the project, and what each is compiled from."""
         self.test_targets: dict[str, Target] = {}
         self.test_headers: frozenset[Path] = frozenset()
+        # Each object file of the build and the files it was compiled from, as the build recorded them.
+        self.compiled: dict[Path, frozenset[Path]] = {}
         self.compiled_files: dict[str, frozenset[Path]] = {}
         # For each target, how many of its translation units each file is compiled into, and the same added up for
         # each set of targets that a mutant was built with.
@@ -509,9 +511,9 @@ class Runner:
 
     def find_compiled_files(self) -> dict[str, Counter[Path]]:
         """What each target was compiled from, as the build, now up to date, recorded it, and into how many of its
-        translation units."""
-        compiled = compiled_from(self.build_dir, read_cmake_cache(self.build_dir))
-        return units_by_target(self.other_programs.targets.values(), compiled)
+        translation units; what each object file was compiled from is kept in `compiled`."""
+        self.compiled = compiled_from(self.build_dir, read_cmake_cache(self.build_dir))
+        return units_by_target(self.other_programs.targets.values(), self.compiled)
 
     def units_rebuilt(self, path: Path, targets: Sequence[str]) -> int:
         """How many translation units a mutant of `path` compiles again when `targets` are built, or everything
@@ -673,11 +675,39 @@ class Runner:
         return self.statements[source.relative]
 
     def find_sites(self, source: SourceFile) -> list[OperatorSite]:
-        """The engine's sites in `source`; only cppcheck, which `auto` never picks, can fail to parse one."""
+        """The engine's sites in `source`; only cppcheck, which `auto` never picks, can fail to parse one.
+
+        A source that cppcheck cannot parse as the build reads it, as when a header that it includes reaches what
+        cppcheck cannot parse, is read alone, as it is when the build does not read it.
+        """
+        preprocessing = self.preprocessing_of(source.path)
+        if preprocessing is not None:
+            try:
+                return operator_sites(self.engine, source.text, preprocessing)
+            except EngineError as error:
+                self.console.note(
+                    f"{source.relative}: {error}, with what the build gives the preprocessor; it is read alone"
+                )
         try:
             return operator_sites(self.engine, source.text)
         except EngineError as error:
             raise RunError(f"{source.relative}: {error}, or pass --engine lexer") from error
+
+    def preprocessing_of(self, path: Path) -> Preprocessing | None:
+        """How the build reads `path`, for cppcheck, the one engine that preprocesses a source: as the command that
+        compiles it does, or, for a header, the command of the first source that includes it.
+
+        None for another engine, and for a file that the build does not read.
+        """
+        if self.engine is not Engine.CPPCHECK:
+            return None
+        command = self.database.command_for(path)
+        if command is None:
+            including = sorted(
+                file for files in self.compiled.values() if path in files for file in files if file != path
+            )
+            command = next(filter(None, map(self.database.command_for, including)), None)
+        return None if command is None else command.preprocessing(path)
 
     def in_scope(self, source: SourceFile, lines: set[int]) -> set[int]:
         """`lines` restricted to the lines changed since `--since`, if given."""

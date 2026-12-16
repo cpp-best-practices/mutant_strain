@@ -20,7 +20,7 @@ from collections.abc import Collection, Iterator
 from typing import Any
 
 from . import NAME, lexer_engine
-from .operator_sites import SOURCE_ENCODING, SOURCE_ERRORS, EngineError, LineIndex, OperatorSite
+from .operator_sites import SOURCE_ENCODING, SOURCE_ERRORS, EngineError, LineIndex, OperatorSite, Preprocessing
 from .replacements import NEGATIONS, REPLACEMENTS
 
 MODULES = ("tree_sitter", "tree_sitter_cpp")
@@ -138,7 +138,9 @@ def _site(index: LineIndex, token: Any, negations: Collection[int]) -> OperatorS
     return index.site_at_byte_column(text, row + 1, byte_column + 1, token.start_byte in negations)
 
 
-def operator_sites(source: str) -> list[OperatorSite]:
+def operator_sites(source: str, preprocessing: Preprocessing | None = None) -> list[OperatorSite]:
+    """The operators of `source` as the grammar reads it: as written, so `preprocessing` changes nothing."""
+    del preprocessing
     index = LineIndex(source)
     reading = _Reading(_parser().parse(source.encode(SOURCE_ENCODING, SOURCE_ERRORS)).root_node)
     asked = reading.doubted or reading.unplaced

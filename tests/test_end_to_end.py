@@ -101,6 +101,8 @@ class InterruptingConsole(RecordingConsole):
 
 # A macro from a header that cppcheck, which analyzes each source alone, cannot expand and so cannot parse around.
 UNKNOWN_MACRO_DEFINITION = "#define SAMPLE_LOG(value)\n"
+# Compilers have the builtin, and cppcheck, which cannot ask them, takes it for missing.
+SUPPORTED_MACRO_DEFINITION = f"#if __has_builtin(__builtin_expect)\n{UNKNOWN_MACRO_DEFINITION}#endif\n"
 UNKNOWN_MACRO_USE = "\nint logged(int value) { SAMPLE_LOG(value) return value; }\n"
 SINGLE_TEST_STATES = [
     (3, "aor", "-", "killed"),
@@ -589,11 +591,11 @@ class EndToEndTest(unittest.TestCase):
     def test_lexer_engine_does_not_mutate_test_code(self) -> None:
         self.assert_test_code_is_not_mutated("lexer")
 
-    def use_a_macro_cppcheck_cannot_expand(self) -> None:
+    def use_a_macro_of_the_header(self, definition: str = UNKNOWN_MACRO_DEFINITION) -> None:
+        """A source that uses a macro that `definition` in the header defines, which cppcheck reading the source
+        alone does not know."""
         header = self.root / "include" / "sample.hpp"
-        header.write_text(
-            header.read_text().replace("#define SAMPLE_HPP\n", "#define SAMPLE_HPP\n" + UNKNOWN_MACRO_DEFINITION)
-        )
+        header.write_text(header.read_text().replace("#define SAMPLE_HPP\n", "#define SAMPLE_HPP\n" + definition))
         source = self.root / "src" / "sample.cpp"
         source.write_text(source.read_text() + UNKNOWN_MACRO_USE)
         configure_project(self.root, self.build_dir)
@@ -612,7 +614,7 @@ class EndToEndTest(unittest.TestCase):
         )
 
     def test_auto_engine_mutates_a_source_cppcheck_cannot_parse_without_a_word_of_cppcheck(self) -> None:
-        self.use_a_macro_cppcheck_cannot_expand()
+        self.use_a_macro_of_the_header(SUPPORTED_MACRO_DEFINITION)
         engine = Engine.TREE_SITTER if tree_sitter_engine.is_available() else Engine.LEXER
 
         exit_code, stdout, stderr = self.run_sample_tests("auto")
@@ -624,13 +626,24 @@ class EndToEndTest(unittest.TestCase):
 
     @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
     def test_cppcheck_engine_stops_at_a_source_it_cannot_parse(self) -> None:
-        self.use_a_macro_cppcheck_cannot_expand()
+        self.use_a_macro_of_the_header(SUPPORTED_MACRO_DEFINITION)
 
         exit_code, stdout, stderr = self.run_sample_tests("cppcheck")
 
         self.assertEqual(exit_code, 2, stdout + stderr)
         self.assertIn("src/sample.cpp: cppcheck cannot parse it, line 22:", stderr)
+        self.assertIn("[unknownMacro], with what the build gives the preprocessor; it is read alone", stdout)
         self.assertIn("[unknownMacro], or pass --engine lexer", stderr)
+
+    @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
+    def test_cppcheck_engine_reads_a_source_with_the_headers_of_the_build(self) -> None:
+        self.use_a_macro_of_the_header()
+
+        exit_code, stdout, stderr = self.run_sample_tests("cppcheck")
+
+        self.assertEqual(exit_code, 0, stdout + stderr)
+        self.assertNotIn("read alone", stdout)
+        self.assertEqual(self.mutant_states(), TYPED_SINGLE_TEST_STATES)
 
     def test_per_test_strategy_combines_results(self) -> None:
         configure_project(self.root, self.build_dir)

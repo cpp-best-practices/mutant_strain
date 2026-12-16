@@ -355,12 +355,13 @@ are:
 | --- | --- | --- | --- |
 | `tree-sitter` | the `tree-sitter` extra | 99.9% | 3.0% |
 | `lexer` | nothing | 100% | 3.0% |
-| `cppcheck` | `cppcheck` on `PATH` | 85.8% | 2.6% |
+| `cppcheck` | `cppcheck` on `PATH` | 99.9% | 0.3% |
 
 The figures are from [a comparison on five projects](https://github.com/cpp-best-practices/mutant_strain/issues/99);
 the lexer's second one is from the same mutants since it tells a declaration from an expression (it was 12.9%),
 those of `tree-sitter` since it asks the lexer where its tree shows a guess (they were 99.6% and 3.8%), and those of
-`cppcheck` since it reads the types in its dump and asks the lexer where it has none (they were 81.6% and 5.7%).
+`cppcheck` since it reads the types in its dump and asks the lexer where it has none (they were 81.6% and 5.7%) and
+since it reads each file as the build does (they were 85.8% and 2.6%).
 Leaving the arithmetic on string literals alone took 37 mutants that do not compile from each engine. The figures
 are for `ror`, `lcr`, `aor` and `asr`. Of the 1,164 mutants of `bor`, `sor` and `bsr` on executed lines of the same
 projects, 17 do not compile (1.5%), with either of the first two engines: a class that has `<<=` and no `>>=`, a
@@ -369,9 +370,12 @@ Of the 793 mutants of `uor`, 45 do not compile (5.7%), all of them in fmt: 42 st
 has no `--`, and 3 break the parsing of a format string that fmt does at compile time.
 All 807 mutants of `uod` compile.
 `--engine auto` takes `tree-sitter` when it is installed and the `lexer` otherwise. `cppcheck` is for those who ask for
-it: it stops the run at a file it cannot parse, which was a third of the files of ten projects. `tree-sitter` and the
-lexer resolve no types, and `cppcheck` reads a source without the headers of its project, so some mutants are not
-valid code: those are `compile_error`, and outside the score.
+it. It reads every header that a file includes, which took 0.8 s a file on ten projects, four times what a file read
+alone takes, once for each file of a run. And it stops the run at a file that it cannot parse: 35 of the 281 files of
+those projects, 32 of them headers that no source of the build includes, which were a third of the files before it
+read them as the build does. `tree-sitter` and the lexer resolve no types, and the types do not rule out every
+replacement that does not compile, so some mutants are not valid code: those are `compile_error`, and outside the
+score.
 
 The lexer has no parse tree, so it reads `Node* next` and `Node& next` as declarations by where they stand: at
 namespace or class scope, in the parameters of a function, of a lambda or of a `catch` clause, after `const` or
@@ -384,14 +388,21 @@ guesses as well. Where the tree shows a guess, the lexer is asked: for a token t
 which reads as a bit-field, and for an expression with a part that the parser could not place, as the parameters of a
 constructor are when its class is named after a macro.
 
-`cppcheck` is the one engine with types: those of the standard library and of the file it reads. It leaves alone the
-difference of two pointers or of two iterators, whose sum does not compile, and arithmetic on a string or another
-container. It reads no header of the project, so a pointer or a reference to a type of theirs is an operator for it,
-and the lexer is asked about every `*`, `&` and `&&` it finds. The lexer also stands in where `cppcheck` says
-nothing. `cppcheck` gives what a macro of the source expands to the place of the call, so an operator that it reads
-in the arguments of `CHECK(a < b)` is mutated where the lexer finds it between the parentheses. And `cppcheck` is
-given no definitions, so it leaves out a branch such as `#if FAST_PATH > 1`: the code between two of `#if`, `#else`
-and `#endif` that it has no token of has the operators of the lexer.
+`cppcheck` is the one engine with types: those of the standard library, of the file it reads and of the headers of
+the project that the file includes. It reads a file as the build does: with the folders of headers and the macros of
+the command that compiles it, or, for a header, of the first source that includes it. The macros are those that the
+compiler defines with the options of that command, `-D` and `-U` among them, so `cppcheck` reads the one configuration
+that the build compiles, and a test of what the compiler supports, such as `__has_cpp_attribute`, says no. A header
+that no source of the build includes is read alone, without the headers of the project, and so is a file that
+`cppcheck` cannot parse as the build reads it, which the run notes. `cppcheck` leaves alone the difference of two
+pointers or of two iterators, whose sum does not compile, and arithmetic on a string or another container. A pointer
+or a reference to a type that it does not know is an operator for it, so the lexer is asked about every `*`, `&` and
+`&&` it finds. The lexer also stands in where `cppcheck` says nothing. `cppcheck` gives what a macro of the source
+expands to the place of the call, so an operator that it reads in the arguments of `CHECK(a < b)` is mutated where
+the lexer finds it between the parentheses. And the dump lacks the branches of the preprocessor that the build does
+not compile, such as `#if FAST_PATH > 1` where `FAST_PATH` is 1, and, for a file read alone, those that depend on a
+definition: the code between two of `#if`, `#else` and `#endif` that it has no token of has the operators of the
+lexer.
 
 `constexpr` and `consteval` functions that only the compiler evaluates run no line, so no test "executes" them.
 mutant_strain finds them in the files the test programs are compiled from, lists their lines as not mutated, and mutates
