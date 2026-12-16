@@ -2,9 +2,12 @@ import unittest
 
 from mutant_strain.mutators import generate_mutants
 
+from .tools import OPERATORS_ONLY
+
 
 def summary(source: str) -> list[tuple[str, str, str]]:
-    return [(mutant.operator, mutant.original, mutant.replacement) for mutant in generate_mutants("f.cpp", source)]
+    mutants = generate_mutants("f.cpp", source, operators=OPERATORS_ONLY)
+    return [(mutant.operator, mutant.original, mutant.replacement) for mutant in mutants]
 
 
 AND = ("lcr", "&&", "||")

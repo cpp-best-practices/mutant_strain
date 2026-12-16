@@ -60,6 +60,7 @@ from .mutators import (
     resolve_engine,
     suppressions,
 )
+from .statements import StatementSite, is_c_source, statement_sites
 from .operator_sites import EngineError, OperatorSite
 from .vendored import count_by_bundled_folder
 from .vendored import warning as bundled_code_warning
@@ -357,6 +358,7 @@ class Runner:
         self.engine = Engine.LEXER
         self.checked = False
         self.sites: dict[str, list[OperatorSite]] = {}
+        self.statements: dict[str, list[StatementSite]] = {}
         self.know_nothing_of_the_build()
         # The files some test executes that are not mutated because they are code of the tests.
         self.set_aside: set[str] = set()
@@ -652,6 +654,14 @@ class Runner:
             self.sites[source.relative] = self.find_sites(source)
         return self.sites[source.relative]
 
+    def statements_for(self, source: SourceFile) -> list[StatementSite]:
+        """The mutants of the statements of `source`, found once per run like its operators."""
+        if source.relative not in self.statements:
+            self.statements[source.relative] = statement_sites(
+                source.text, is_c_source(source.relative), self.config.assertions
+            )
+        return self.statements[source.relative]
+
     def find_sites(self, source: SourceFile) -> list[OperatorSite]:
         """The engine's sites in `source`; only cppcheck, which `auto` never picks, can fail to parse one."""
         try:
@@ -665,7 +675,10 @@ class Runner:
 
     def compile_time_lines(self, source: SourceFile) -> set[int]:
         """The lines of `source` only evaluated at compile time, remembered so the reports can list them."""
-        site_lines = {site.line for site in self.sites_for(source)}
+        # A statement's mutant is on the line that reaches it, like the lines that coverage gives.
+        site_lines = {site.line for site in self.sites_for(source)} | {
+            site.reached for site in self.statements_for(source)
+        }
         lines = self.in_scope(source, compile_time_only_lines(source.text, source.coverage, site_lines))
         self.compile_time_candidates.setdefault(source.relative, set()).update(lines)
         self.runtime_lines.setdefault(source.relative, set()).update(source.coverage.executed_lines())
@@ -677,7 +690,12 @@ class Runner:
         if self.options.compile_time:
             lines |= compile_time
         return mutants_at(
-            source.relative, self.sites_for(source), lines, self.options.max_per_line, self.config.operators
+            source.relative,
+            self.sites_for(source),
+            lines,
+            self.options.max_per_line,
+            self.config.operators,
+            self.statements_for(source),
         )
 
     def not_mutated_at_compile_time(self) -> list[tuple[str, int]]:

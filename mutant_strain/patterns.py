@@ -16,6 +16,7 @@ from typing import Any
 from .config import CONFIG_FILE
 from .console import plural
 from .results import CombinedResult, MutantState, SurvivorKind
+from .statements import RETURN_VALUES, STATEMENT_DELETION
 
 # A pattern needs at least this many survivors; a single one is just a survivor.
 MINIMUM_SURVIVORS = 2
@@ -51,7 +52,13 @@ BITWISE = Family(
 LOGICAL_NOT = Family(
     "logical-not", "cancel a `!`", "assert what the negated values decide, not just that the code runs"
 )
-FAMILIES = (BOUNDARY, NEGATION, EQUALITY, AND_TO_OR, OR_TO_AND, ARITHMETIC, BITWISE, LOGICAL_NOT)
+RETURNED = Family(
+    "returned-value", "replace a returned value", "assert what the functions return, not just that they run"
+)
+SKIPPED = Family(
+    "skipped-statement", "skip a statement", "assert what the statements change, not just that the code runs"
+)
+FAMILIES = (BOUNDARY, NEGATION, EQUALITY, AND_TO_OR, OR_TO_AND, ARITHMETIC, BITWISE, LOGICAL_NOT, RETURNED, SKIPPED)
 
 BOUNDARY_CHANGES = frozenset({("<", "<="), ("<=", "<"), (">", ">="), (">=", ">")})
 NEGATION_CHANGES = frozenset({("<", ">="), (">=", "<"), (">", "<="), ("<=", ">")})
@@ -77,6 +84,11 @@ def family_of(entry: CombinedResult) -> Family | None:
     # The `uod` that is left changes a sign.
     if entry.mutant.operator in ("aor", "asr", "uor", "uod"):
         return ARITHMETIC
+    if entry.mutant.operator == RETURN_VALUES:
+        return RETURNED
+    # A body that is left at once skips all of its statements.
+    if entry.mutant.operator == STATEMENT_DELETION:
+        return SKIPPED
     return BITWISE if entry.mutant.operator in ("bor", "sor", "bsr") else None
 
 

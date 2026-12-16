@@ -40,7 +40,11 @@ NEGATIONS: dict[str, tuple[str, tuple[str, ...]]] = {
     "!": ("uod", ("!!",)),
     "-": ("uod", ("+",)),
 }
-# The classes, in the order of the tables.
-OPERATOR_CLASSES = tuple(
-    dict.fromkeys(operator_class for operator_class, _ in (*REPLACEMENTS.values(), *NEGATIONS.values()))
+# The classes of the mutants of statements, which `statements` finds: a returned value replaced, and a statement
+# skipped or the body of a function left at once.
+STATEMENT_CLASSES = ("rvr", "sdl")
+# The classes, in the order of the tables, and those of statements after them.
+OPERATOR_CLASSES = (
+    *dict.fromkeys(operator_class for operator_class, _ in (*REPLACEMENTS.values(), *NEGATIONS.values())),
+    *STATEMENT_CLASSES,
 )

@@ -1,4 +1,7 @@
-"""Where `*`, `&` and `&&` declare a pointer or a reference, so the lexer engine does not take them for operators.
+"""The layout of a source: where `*`, `&` and `&&` declare, and where its functions and statements are.
+
+The lexer engine does not take a `*` that declares a pointer for an operator, and the mutants of statements need to
+know which braces hold statements, and what function they belong to.
 
 The lexer knows no types: in `a * b` it cannot tell a product from the declaration of a pointer `b`. Where the tokens
 stand tells them apart in most sources. A declaration starts with the name of its type, at the start of a statement,
@@ -52,6 +55,39 @@ class Scope(enum.Enum):
     VALUES = enum.auto()
 
 
+class BlockKind(enum.Enum):
+    """What braces that hold statements are."""
+
+    # The body of a function: the declaration of the function comes before it.
+    FUNCTION = enum.auto()
+    # The body of a lambda with parameters.
+    LAMBDA = enum.auto()
+    # A block among statements, also that of a condition or a loop.
+    BLOCK = enum.auto()
+
+
+@dataclass(slots=True)
+class Block:
+    """Braces that hold statements."""
+
+    kind: BlockKind
+    # For the body of a function: where its declaration starts, and where its parameters open.
+    declaration: int | None
+    parameters: int | None
+    # Where the braces close, once they do.
+    closing: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Statement:
+    """A statement among those of a block: its first token and its last, which is a `;` or a `}`."""
+
+    start: int
+    end: int
+    # Where the block that holds it opens.
+    block: int
+
+
 @dataclass(slots=True)
 class _Group:
     """An open pair of brackets, and what has been read of the declaration or statement that it holds last."""
@@ -72,6 +108,12 @@ class _Group:
     captures: bool = False
     # The `:` after the parameters of a constructor was read: the initializers of its members follow.
     members: bool = False
+    # Where the brackets open, -1 for the file.
+    opening: int = -1
+    # The first token of the declaration or statement that the group holds last, once one is read.
+    start: int | None = None
+    # The last parentheses that opened as the parameters of the function that the group declares.
+    parameters: int | None = None
 
 
 def _declares_a_name(tokens: Sequence[Token], index: int) -> bool:
@@ -94,6 +136,10 @@ class _Layout:
         self.declarators: set[int] = set()
         # Where the captures of a lambda end: the parentheses after them hold its parameters.
         self.capture_ends: set[int] = set()
+        # Where the parameters of a lambda end: braces after them hold its body.
+        self.lambda_parameter_ends: set[int] = set()
+        self.blocks: dict[int, Block] = {}
+        self.statements: list[Statement] = []
 
     def choose(self, point: str) -> None:
         """Every branch of a choice starts with the groups that were open before the choice."""
@@ -107,6 +153,8 @@ class _Layout:
     def read(self, index: int) -> None:
         token = self.tokens[index]
         group = self.groups[-1]
+        if group.start is None:
+            group.start = index
         if token.kind is TokenKind.IDENTIFIER:
             self.read_name(token.text, group)
         elif token.kind is not TokenKind.OPERATOR:
@@ -123,7 +171,13 @@ class _Layout:
     def start_again(self) -> None:
         """The declaration or statement that the innermost group holds ended: nothing is read of the next one."""
         group = self.groups[-1]
-        self.groups[-1] = _Group(group.scope, group.template_arguments)
+        self.groups[-1] = _Group(group.scope, group.template_arguments, opening=group.opening)
+
+    def end_statement(self, index: int) -> None:
+        """The statement that the innermost group holds ends with `tokens[index]`, when the group holds statements."""
+        group = self.groups[-1]
+        if group.scope is Scope.STATEMENTS and group.start is not None:
+            self.statements.append(Statement(group.start, index, group.opening))
 
     def read_name(self, name: str, group: _Group) -> None:
         if name in VALUE_KEYWORDS:
@@ -181,7 +235,11 @@ class _Layout:
             self.close_template_arguments()
         group = self.groups[-1]
         if text == ";" and group.scope in (Scope.DECLARATIONS, Scope.STATEMENTS):
+            self.end_statement(index)
             self.start_again()
+        elif self.ends_a_label(index, text, group):
+            # The statement after a label starts after its `:`.
+            group.start = None
         elif text == "," and group.scope is Scope.PARAMETERS:
             self.start_again()
         elif text == ":" and group.scope is Scope.DECLARATIONS and is_name(self.tokens, index - 1, *ACCESS_SPECIFIERS):
@@ -191,15 +249,38 @@ class _Layout:
             group.initialized = group.initialized or text == "="
             group.members = group.members or (text == ":" and group.scope is Scope.DECLARATIONS and group.called)
 
+    def ends_a_label(self, index: int, text: str, group: _Group) -> bool:
+        """Whether `text` in `tokens[index]` is the `:` that ends a label: a `case`, or a name alone, as `default`."""
+        if text != ":" or group.scope is not Scope.STATEMENTS:
+            return False
+        # `read` gave the group the start of its statement, at the latest the `:`.
+        start = group.start or index
+        if is_name(self.tokens, start, "case"):
+            return True
+        return start == index - 1 and is_identifier(self.tokens, start)
+
     def open(self, index: int, text: str, group: _Group) -> None:
         if text == "{":
             scope = self.scope_of_braces(index - 1, group)
+            if scope is Scope.STATEMENTS:
+                self.blocks[index] = self.block_of(index, group)
         elif text == "(":
             scope = self.scope_of_parentheses(index - 1, group)
             group.called = True
+            if scope is Scope.PARAMETERS and group.scope is Scope.DECLARATIONS:
+                # The last, as those of an attribute or of a macro before the type read as parameters too.
+                group.parameters = index
         else:
             scope = Scope.VALUES
-        self.groups.append(_Group(scope, captures=text == "[" and not self.ends_an_operand(index - 1)))
+        self.groups.append(_Group(scope, captures=text == "[" and not self.ends_an_operand(index - 1), opening=index))
+
+    def block_of(self, index: int, group: _Group) -> Block:
+        """What the braces that open at `tokens[index]` and hold statements are."""
+        if index - 1 in self.lambda_parameter_ends:
+            return Block(BlockKind.LAMBDA, None, None)
+        if group.scope is Scope.DECLARATIONS:
+            return Block(BlockKind.FUNCTION, group.start, group.parameters)
+        return Block(BlockKind.BLOCK, None, None)
 
     def ends_an_operand(self, index: int) -> bool:
         """Whether `tokens[index]` ends what a subscript can follow: a name, a call or another subscript."""
@@ -241,18 +322,42 @@ class _Layout:
         closed = self.groups.pop()
         if closed.captures:
             self.capture_ends.add(index)
+        if closed.scope is Scope.PARAMETERS and closed.opening - 1 in self.capture_ends:
+            self.lambda_parameter_ends.add(index)
+        if closed.opening in self.blocks:
+            self.blocks[closed.opening].closing = index
         if closed.scope is Scope.CONDITION:
             # The statement that the condition governs starts here: a `*` at its start dereferences.
             self.start_again()
             self.declarators.add(index + 1)
         elif text == "}" and closed.scope in (Scope.DECLARATIONS, Scope.STATEMENTS):
-            self.start_again()
+            body = self.blocks.get(closed.opening)
+            if body is not None and body.kind is BlockKind.LAMBDA:
+                # A lambda is part of the statement that it is written in, which goes on after it.
+                start = self.groups[-1].start
+                self.start_again()
+                self.groups[-1].start = start
+            else:
+                self.end_statement(index)
+                self.start_again()
 
 
-def declarator_indices(
+@dataclass(frozen=True, slots=True)
+class Layout:
+    """What the layout of a source shows, by the indices of its compiled tokens."""
+
+    # The tokens that are no binary operators: those that declare a pointer or a reference.
+    declarators: frozenset[int]
+    # The braces that hold statements, by where they open.
+    blocks: Mapping[int, Block]
+    # The statements in them, in their order.
+    statements: Sequence[Statement]
+
+
+def read_layout(
     tokens: Sequence[Token], template_brackets: frozenset[int], branch_points: Mapping[int, Sequence[str]]
-) -> set[int]:
-    """The indices of the tokens that the layout of the source shows not to be binary operators.
+) -> Layout:
+    """The layout of a source.
 
     `tokens` are the compiled tokens of a source, `template_brackets` the indices of those that enclose template
     arguments, and `branch_points` what `lexer.branch_points` found before each of them.
@@ -262,4 +367,11 @@ def declarator_indices(
         for point in branch_points.get(index, ()):
             layout.choose(point)
         layout.read(index)
-    return layout.declarators
+    return Layout(frozenset(layout.declarators), layout.blocks, layout.statements)
+
+
+def declarator_indices(
+    tokens: Sequence[Token], template_brackets: frozenset[int], branch_points: Mapping[int, Sequence[str]]
+) -> frozenset[int]:
+    """The indices of the tokens that the layout of the source shows not to be binary operators."""
+    return read_layout(tokens, template_brackets, branch_points).declarators

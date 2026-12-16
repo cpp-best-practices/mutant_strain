@@ -371,6 +371,21 @@ class HintTest(unittest.TestCase):
     def test_a_not_that_survives_asks_for_what_the_negated_value_decides(self) -> None:
         self.assertEqual(hint(self.survivor("uod", "!", "!!")), "assert what the negated value decides")
 
+    def test_a_returned_value_that_survives_asks_for_what_the_function_returns(self) -> None:
+        self.assertEqual(hint(self.survivor("rvr", "a + b", "!(a + b)")), "assert what the function returns")
+
+    def test_a_skipped_statement_that_survives_asks_for_what_it_does(self) -> None:
+        self.assertEqual(
+            hint(self.survivor("sdl", "total = sum;", "if (false) { total = sum; }")),
+            "assert what the statement does: a test passes without it",
+        )
+
+    def test_a_body_left_at_once_that_survives_asks_for_what_the_function_does(self) -> None:
+        self.assertEqual(
+            hint(self.survivor("sdl", "{", "{ return;")),
+            "assert what the function does: a test passes when it does nothing",
+        )
+
     def test_a_bitwise_operator_or_a_shift_that_survives_asks_for_a_test_that_tells_the_two_apart(self) -> None:
         self.assertEqual(hint(self.survivor("bor", "&", "|")), "add a test where `&` and `|` give different results")
         self.assertEqual(

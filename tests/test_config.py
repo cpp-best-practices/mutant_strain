@@ -81,10 +81,13 @@ class OperatorsTest(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_every_class_of_operators_is_mutated_without_a_key(self) -> None:
-        self.assertEqual(Config().operators, ("ror", "lcr", "aor", "asr", "bor", "sor", "bsr", "uor", "uod"))
+        self.assertEqual(
+            Config().operators, ("ror", "lcr", "aor", "asr", "bor", "sor", "bsr", "uor", "uod", "rvr", "sdl")
+        )
         (self.root / "mutant_strain.toml").write_text('arid = ["LOG_*"]\n')
         self.assertEqual(
-            load_config(self.root).operators, ("ror", "lcr", "aor", "asr", "bor", "sor", "bsr", "uor", "uod")
+            load_config(self.root).operators,
+            ("ror", "lcr", "aor", "asr", "bor", "sor", "bsr", "uor", "uod", "rvr", "sdl"),
         )
 
     def test_the_key_names_the_classes_that_are_mutated(self) -> None:
@@ -98,7 +101,7 @@ class OperatorsTest(unittest.TestCase):
         self.assertEqual(
             str(refused.exception),
             "mutant_strain.toml: unknown operator class(es): bitwise, shift; the classes are ror, lcr, aor, asr, "
-            "bor, sor, bsr, uor, uod",
+            "bor, sor, bsr, uor, uod, rvr, sdl",
         )
 
 

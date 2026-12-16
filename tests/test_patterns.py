@@ -121,6 +121,24 @@ class PatternsTest(unittest.TestCase):
             "2 survivors cancel a `!` in parser.cpp: assert what the negated values decide, not just that the code runs",
         )
 
+    def test_survivors_that_replace_a_returned_value_are_a_pattern_of_their_own(self) -> None:
+        combined = [entry("ok", "!(ok)", "rvr", offset=1), entry("p", "nullptr", "rvr", offset=2)]
+        [pattern] = find_patterns(combined)
+        self.assertEqual(
+            pattern.summary(),
+            "2 survivors replace a returned value in parser.cpp: assert what the functions return, not just that "
+            "they run",
+        )
+
+    def test_survivors_that_skip_a_statement_or_a_body_are_a_pattern_of_their_own(self) -> None:
+        combined = [entry("g(p);", "if (false) { g(p); }", "sdl", offset=1), entry("{", "{ return;", "sdl", offset=2)]
+        [pattern] = find_patterns(combined)
+        self.assertEqual(
+            pattern.summary(),
+            "2 survivors skip a statement in parser.cpp: assert what the statements change, not just that the code "
+            "runs",
+        )
+
     def two_survivors_of_one_function(self) -> list[CombinedResult]:
         return [
             entry("&&", "||", "lcr", offset=1),

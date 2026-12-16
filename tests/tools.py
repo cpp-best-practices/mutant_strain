@@ -6,7 +6,11 @@ from collections.abc import Mapping
 from pathlib import Path
 from types import ModuleType
 
+from mutant_strain.replacements import OPERATOR_CLASSES, STATEMENT_CLASSES
+
 TOOLS = Path(__file__).resolve().parent.parent / "tools"
+# The classes of the operators, without those of statements: for the tests of what the engines read.
+OPERATORS_ONLY = tuple(operator for operator in OPERATOR_CLASSES if operator not in STATEMENT_CLASSES)
 
 
 def load_tool(name: str) -> ModuleType:

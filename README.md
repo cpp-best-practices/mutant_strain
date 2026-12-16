@@ -307,6 +307,44 @@ and `return handle;` would not compile. The `-` of a number, as in `-1`, belongs
 and so are the `!` and `-` of `operator!` and `operator-`. `!(a < b)` without its `!` is what `ror` makes of the `<`
 as well, so that mutant is made twice.
 
+The statements in the body of a function have mutants of their own, which say most directly that nothing checks what
+a function does:
+
+| Class | Statements | Each is replaced by |
+| --- | --- | --- |
+| `rvr` | a `return` with a value, in a function that returns `bool`, a number or a pointer | a value that differs: `true` ↔ `false`, another `bool` `ok` gives `!(ok)`, a number `n` gives `(n) == 0`, which is `1` where `n` is `0` and `0` elsewhere, and a pointer `p` gives `((void)(p), nullptr)` |
+| `sdl` | a statement that calls, assigns or streams | the same statement, skipped: `count(item);` gives `if (false) { count(item); }` |
+| `sdl` | the body of a function that returns nothing, when it holds more than the one statement that is skipped | the body, left at once: `{` gives `{ return;` |
+
+The type of a returned value is read from the declaration of its function: the type before its name, or the one after
+the `->` of an `auto` function. A value of any other type, such as a class, an enumeration or a reference, and what a
+lambda returns have no mutant: without the types, no replacement is known to compile and to differ from the value.
+`{}` would compile, but where a function returns `XML_SUCCESS` or `Z_OK`, it is that value. A null pointer that is
+returned has no mutant either. In a function that returns `bool`, `return a < b;` gives `!(a < b)`, which is what
+`ror` makes of the `<` as well where neither value is NaN, and `return !ok;` gives `!(!ok)`, which `uod` makes too:
+those mutants are made twice.
+
+What a mutant takes out stays in the source, so that nothing that it uses becomes unused: a skipped statement is still
+compiled, a body that is left at once keeps its statements after the `return`, and a returned pointer is still
+computed before the null pointer is returned. Deleted instead, 8% of the assignments and 14% of the calls on executed
+lines of five projects leave a parameter or a variable unused, and so does an emptied body in 75% of the functions,
+and a null pointer returned in place of the value in 18% of the functions: `-Wall -Wextra` warns about each, and
+`-Werror` would reject the mutant. Of the 5,061 mutants of `rvr` and `sdl` on the executed lines of tinyxml2, zlib,
+double-conversion, jsoncpp and fmt, 9 do not compile (0.2%), all in the code that fmt evaluates at compile time, and
+3 add a warning: a null pointer passed on where fmt says it must not be, a shift by a negative count in a constant,
+and a body that returns although its function is declared `noreturn` in a header.
+
+A skipped statement calls, assigns or streams with `<<` or `>>`: skipping `x.size;` or `(void)unused;` would change
+nothing. Nor are these skipped: a declaration, what a keyword starts (`return`, `break`, `delete`, `throw`, `goto`), a
+`++` or `--` that is the whole statement, which `uor` has, the statement of a condition or a loop without braces, and
+the calls of the [`assertions`](#configuration) macros, which only a test that makes the assertion fail would detect.
+Neither class goes on over more than one line: a returned value or a statement that does has no mutant. A body counts
+as executed where its function's name is, which is where a compiler counts the call of the function, and the body of a
+function declared not to return, as `[[noreturn]]` or by a macro with `NORETURN` in its name, is never left. In a `.c`
+file the null pointer is `(void *)0`, and a statement is skipped with `if (0)`. The statements of a lambda without
+parameters in parentheses, as in `[&] { flush(); }`, are not read as statements, and have no mutant; the bodies of
+constructors and destructors, which have no type to say that they return nothing, are not left at once.
+
 [`operators`](#configuration) chooses the classes.
 
 Three engines find the operators, and the choice does not change the outcome of a mutant, only which mutants there
@@ -486,7 +524,7 @@ patterns are used: `assert`, `Assert`, `*ASSERT*`, `CHECK`, `DCHECK`, `*_CHECK`,
 reports no mutant apart. A name that `arid` matches as well is not mutated at all.
 
 `operators` names the [classes of operators](#what-is-mutated) that are mutated. Without the key all of them are:
-`ror`, `lcr`, `aor`, `asr`, `bor`, `sor`, `bsr`, `uor` and `uod`. A project that compares its score with an earlier
+`ror`, `lcr`, `aor`, `asr`, `bor`, `sor`, `bsr`, `uor`, `uod`, `rvr` and `sdl`. A project that compares its score with an earlier
 one lists the classes that the earlier run had.
 
 `[safety_nets]` sets the level of single [safety nets](#safety-nets); `--safety-nets` on the command line overrides the whole table.
@@ -588,7 +626,8 @@ mutant was generated.
   `include/a.hpp: 46 mutants on 30 lines, each rebuilds 22 translation units`: a header to `exclude`, or to leave
   for a run overnight.
 - Builds run one at a time. `-j` only runs the tests of one mutant in parallel.
-- Only the operators in [What is mutated](#what-is-mutated) are mutated: no constants, no statements.
+- Only the operators and the statements in [What is mutated](#what-is-mutated) are mutated: no constants, and no
+  returned value whose type is not read.
 - The engines know few types or none, so part of the mutants does not compile; they cost a compile each and are
   reported as `compile_error`.
 - Code vendored into the source tree is mutated like the project's own unless `exclude` names it. mutant_strain warns
