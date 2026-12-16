@@ -8,10 +8,11 @@ from types import TracebackType
 from typing import Any, Self, TextIO
 
 from . import NAME
-from .mutators import Mutant
+from .mutators import Mutant, skips_a_statement
 from .config import CONFIG_FILE
 from .console import plural
 from .patterns import find_assertions, pattern_lines, patterns_json
+from .statements import RETURN_VALUES, STATEMENT_DELETION
 from .results import (
     DETECTED_STATES,
     CombinedResult,
@@ -137,6 +138,12 @@ def hint(entry: CombinedResult) -> str:
         return "assert the updated value"
     if entry.mutant.operator == "uod":
         return "assert what the negated value decides"
+    if entry.mutant.operator == RETURN_VALUES:
+        return "assert what the function returns"
+    if skips_a_statement(entry.mutant):
+        return "assert what the statement does: a test passes without it"
+    if entry.mutant.operator == STATEMENT_DELETION:
+        return "assert what the function does: a test passes when it does nothing"
     return f"add a test where `{entry.mutant.original}` and `{entry.mutant.replacement}` give different results"
 
 

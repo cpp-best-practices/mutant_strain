@@ -1,11 +1,21 @@
 import unittest
 
 from mutant_strain import lexer_engine
+from mutant_strain.declarations import BlockKind, read_layout
+from mutant_strain.lexer import branch_points, compiled, tokenize
 
 
 def operators(source: str) -> list[str]:
     """The operators the lexer engine would mutate in `source`, in their order."""
     return [site.text for site in lexer_engine.operator_sites(source)]
+
+
+def block_kinds(source: str) -> list[BlockKind]:
+    """What the braces of `source` that hold statements are, in their order."""
+    tokens = tokenize(source)
+    code = compiled(tokens)
+    layout = read_layout(code, frozenset(lexer_engine.template_bracket_indices(code)), branch_points(tokens))
+    return [block.kind for _, block in sorted(layout.blocks.items())]
 
 
 class ParameterTest(unittest.TestCase):
@@ -334,6 +344,12 @@ class OperatorFunctionTest(unittest.TestCase):
 
     def test_an_operator_function_has_a_body_of_statements(self) -> None:
         self.assertEqual(operators("S& S::operator=(S&& other) { g(a * b); Node* n = x; return *this; }"), ["*"])
+
+
+class BlockTest(unittest.TestCase):
+    def test_the_braces_of_a_function_of_a_lambda_and_of_a_condition_are_told_apart(self) -> None:
+        source = "void f(int v) { if (v) { g(); } auto h = [](int w) { k(w); }; }"
+        self.assertEqual(block_kinds(source), [BlockKind.FUNCTION, BlockKind.BLOCK, BlockKind.LAMBDA])
 
 
 if __name__ == "__main__":

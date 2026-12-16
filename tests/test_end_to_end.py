@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import unittest
 from unittest import mock
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from mutant_strain import cppcheck_engine, tree_sitter_engine
@@ -18,6 +18,8 @@ from mutant_strain.coverage import LineCoverage
 from mutant_strain.results import MutantResult, MutantState
 from mutant_strain.runner import Runner, RunOptions, RunError, run
 from mutant_strain.version import describe
+
+from .tools import OPERATORS_ONLY
 
 FIXTURE = Path(__file__).parent / "fixtures" / "sample_project"
 TOOLS = ("cmake", "ctest", "g++", "gcov", "git")
@@ -193,6 +195,25 @@ int mirrored(int value, bool keep)
   return value;
 }
 """
+# A pointer that is returned, and a function that returns nothing: the classes of statements, `rvr` and `sdl`.
+FOUND_AND_ACCUMULATED = """
+const char *found(const char *text, bool present)
+{
+  if (!present) {
+    return nullptr;
+  }
+  return text;
+}
+
+void accumulate(int *total, int value)
+{
+  *total += value;
+  *total *= 2;
+}
+"""
+FOUND_AND_ACCUMULATED_DECLARATIONS = (
+    "const char *found(const char *text, bool present);\nvoid accumulate(int *total, int value);"
+)
 # What a test program keeps beside its sources: code that checks, which no target lists as a source.
 CHECKS_HEADER = """#ifndef CHECKS_HPP
 #define CHECKS_HPP
@@ -320,9 +341,19 @@ class EndToEndTest(unittest.TestCase):
         self.tmp = Path(self._tmp.name)
         self.root = self.tmp / "project"
         shutil.copytree(FIXTURE, self.root)
+        self.write_settings()
         self.build_dir = self.tmp / "build"
         self.report_dir = self.tmp / "report"
         self.original_source = (self.root / "src" / "sample.cpp").read_bytes()
+
+    def write_settings(self, settings: str = "", operators: Sequence[str] = OPERATORS_ONLY) -> None:
+        """Writes the project's mutant_strain.toml, with the classes `operators` and the other `settings`.
+
+        The tests of the runner keep to the classes of the operators, whose mutants they were written for; those of
+        the statements name their own.
+        """
+        classes = ", ".join(f'"{operator}"' for operator in operators)
+        (self.root / "mutant_strain.toml").write_text(f'exclude = ["tests/**"]\noperators = [{classes}]\n{settings}')
 
     def tearDown(self) -> None:
         self._tmp.cleanup()
@@ -528,7 +559,7 @@ class EndToEndTest(unittest.TestCase):
 
     def test_the_settings_name_the_sources_of_a_program_that_are_not_test_code(self) -> None:
         self.add_a_tool_that_tests_start()
-        (self.root / "mutant_strain.toml").write_text('exclude = ["tests/**"]\nnot_test_code = ["src/tool.*"]\n')
+        self.write_settings('not_test_code = ["src/tool.*"]\n')
         configure_project(self.root, self.build_dir)
 
         exit_code, stdout, stderr = self.run_tool_tests(r"^tool\.adds$")
@@ -798,7 +829,7 @@ class EndToEndTest(unittest.TestCase):
         header.write_text(header.read_text().replace("#endif", "int difference(int a, int b);\n#endif"))
         tests = self.root / "tests" / "sample_tests.cpp"
         tests.write_text(tests.read_text().replace("  return 0;", "  return difference(5, 3) == 2 ? 0 : 1;"))
-        (self.root / "mutant_strain.toml").write_text('exclude = ["tests/**"]\narid = ["offset"]\n')
+        self.write_settings('arid = ["offset"]\n')
         configure_project(self.root, self.build_dir)
 
         exit_code, stdout, _ = self.run_sample_tests("lexer")
@@ -808,7 +839,14 @@ class EndToEndTest(unittest.TestCase):
         self.assertRegex(stdout, r"ignored +src/sample\.cpp:22:\d+ .* inside a call that an arid pattern matches")
         self.assertRegex(stdout, r"ignored +src/sample\.cpp:15:\d+ .* line suppressed by a mutate-off comment")
 
-    def add_a_function(self, definition: str, declaration: str, check: str, settings: str = "") -> None:
+    def add_a_function(
+        self,
+        definition: str,
+        declaration: str,
+        check: str,
+        settings: str = "",
+        operators: Sequence[str] = OPERATORS_ONLY,
+    ) -> None:
         """Adds a function to the sample project, with the `check` that its test returns 0 for."""
         source = self.root / "src" / "sample.cpp"
         source.write_text(source.read_text() + definition)
@@ -816,16 +854,16 @@ class EndToEndTest(unittest.TestCase):
         header.write_text(header.read_text().replace("#endif", f"{declaration}\n#endif"))
         tests = self.root / "tests" / "sample_tests.cpp"
         tests.write_text(tests.read_text().replace("  return 0;", f"  return {check} ? 0 : 1;"))
-        (self.root / "mutant_strain.toml").write_text(f'exclude = ["tests/**"]\n{settings}')
+        self.write_settings(settings, operators)
         configure_project(self.root, self.build_dir)
 
     def use_an_assertion(self, settings: str = "") -> None:
         self.add_a_function(ASSERTION, "int checked(int value, int limit);", "checked(1, 5) == 1", settings)
 
-    def pack_bits(self, settings: str = "") -> None:
+    def pack_bits(self, operators: Sequence[str] = OPERATORS_ONLY) -> None:
         # The low byte has every bit set, so masking it and filling it give the same word.
         check = "pack(0x12u, 0xffu) == 0x92ffu"
-        self.add_a_function(PACKED_BITS, "unsigned pack(unsigned high, unsigned low);", check, settings)
+        self.add_a_function(PACKED_BITS, "unsigned pack(unsigned high, unsigned low);", check, operators=operators)
 
     def test_bitwise_operators_shifts_and_their_assignments_are_mutated(self) -> None:
         self.pack_bits()
@@ -847,7 +885,7 @@ class EndToEndTest(unittest.TestCase):
         )
 
     def test_the_operator_classes_of_the_settings_are_the_only_ones_mutated(self) -> None:
-        self.pack_bits('operators = ["ror", "bsr"]\n')
+        self.pack_bits(("ror", "bsr"))
 
         exit_code, stdout, stderr = self.run_sample_tests("lexer")
 
@@ -898,6 +936,67 @@ class EndToEndTest(unittest.TestCase):
             stdout, r"src/sample\.cpp:24 `!` → `!!` survived[^:\n]*: assert what the negated value decides\n"
         )
         self.assertRegex(stdout, r"src/sample\.cpp:25 `-` → `\+` survived[^:\n]*: assert the computed value\n")
+
+    def found_and_accumulated(self, accumulated: str) -> tuple[list[tuple[int, str, str, str]], str]:
+        """The states of the mutants of statements in the two functions that a run adds, and what the run printed.
+
+        The test checks that `found` returns the text that it is given, and that `accumulated` holds of the total.
+        """
+        check = f'found("a", true) != nullptr && [] {{ int total = 1; accumulate(&total, 2); return {accumulated}; }}()'
+        self.add_a_function(FOUND_AND_ACCUMULATED, FOUND_AND_ACCUMULATED_DECLARATIONS, check, operators=("rvr", "sdl"))
+        exit_code, stdout, stderr = self.run_sample_tests("lexer")
+        self.assertEqual(exit_code, 0, stdout + stderr)
+        return [state for state in self.mutant_states() if state[0] > 20], stdout
+
+    def test_returned_values_and_statements_are_mutated(self) -> None:
+        # (1 + 2) * 2: without either statement, or without both, the total is another.
+        states, _ = self.found_and_accumulated("total == 6")
+
+        self.assertEqual(
+            states,
+            [
+                (27, "rvr", "((void)(text), nullptr)", "killed"),
+                (31, "sdl", "{ return;", "killed"),
+                (32, "sdl", "if (false) { *total += value; }", "killed"),
+                (33, "sdl", "if (false) { *total *= 2; }", "killed"),
+            ],
+        )
+
+    def test_a_returned_value_or_a_statement_that_survives_asks_for_what_it_does(self) -> None:
+        states, stdout = self.found_and_accumulated("total > 0")
+
+        self.assertEqual([state for _, _, _, state in states], ["killed", "survived", "survived", "survived"])
+        self.assertRegex(
+            stdout,
+            r"src/sample\.cpp:31 `\{` → `\{ return;` survived[^:\n]*: "
+            r"assert what the function does: a test passes when it does nothing\n",
+        )
+        self.assertRegex(
+            stdout,
+            r"src/sample\.cpp:32 `\*total \+= value;` → `if \(false\) \{ \*total \+= value; \}` survived[^:\n]*: "
+            r"assert what the statement does: a test passes without it\n",
+        )
+
+    def test_a_returned_value_that_survives_asks_for_what_the_function_returns(self) -> None:
+        self.add_a_function(
+            FOUND_AND_ACCUMULATED,
+            FOUND_AND_ACCUMULATED_DECLARATIONS,
+            'found("a", true) == found("a", true)',
+            operators=("rvr",),
+        )
+
+        exit_code, stdout, stderr = self.run_sample_tests("lexer")
+
+        self.assertEqual(exit_code, 0, stdout + stderr)
+        self.assertEqual(
+            [state for state in self.mutant_states() if state[0] > 20],
+            [(27, "rvr", "((void)(text), nullptr)", "survived")],
+        )
+        self.assertRegex(
+            stdout,
+            r"src/sample\.cpp:27 `text` → `\(\(void\)\(text\), nullptr\)` survived[^:\n]*: "
+            r"assert what the function returns\n",
+        )
 
     def test_the_mutants_in_an_assertion_are_tested_and_reported_apart(self) -> None:
         self.use_an_assertion()
@@ -1448,7 +1547,8 @@ class CProjectTest(unittest.TestCase):
 
         self.assertEqual(exit_code, 0, stdout + stderr)
         self.assertIn("stdlib_assertions", stdout.partition("safety nets that hold for the whole build: ")[2])
-        self.assertRegex(stdout, r"sum\.c +100\.0% +1 mutant  1 detected  0 survived")
+        # Without settings every class is mutated: the `+` and the value that `sum` returns.
+        self.assertRegex(stdout, r"sum\.c +100\.0% +2 mutants  2 detected  0 survived")
 
     def test_a_c_project_without_coverage_is_told_to_set_the_flags_of_the_c_compiler(self) -> None:
         exit_code, _, stderr = self.run_configured_with()

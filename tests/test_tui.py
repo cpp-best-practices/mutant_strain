@@ -3,32 +3,41 @@ import io
 import threading
 import time
 import unittest
+from dataclasses import replace
 from unittest import mock
 
 from mutant_strain import NAME
 from mutant_strain.coverage import LineCoverage
-from mutant_strain.live_state import Tally
+from mutant_strain.live_state import Tally, execution_summary
 from mutant_strain.mutators import Mutant
-from mutant_strain.results import MutantResult, MutantState, SurvivorKind
+from mutant_strain.report import hint
+from mutant_strain.results import CombinedResult, MutantResult, MutantState, SurvivorKind
 
 HAS_TEXTUAL = importlib.util.find_spec("textual") is not None
 if HAS_TEXTUAL:
     # Rich is what Textual draws with, so it is installed when Textual is, and only then.
     from rich.console import Console as RichConsole
+    from rich.console import Group
+    from rich.table import Table
     from rich.text import Text
     from textual.widgets import DataTable, Static, TabbedContent
 
     from mutant_strain.safety_nets import Level, RelaxedSafetyNet, SafetyNet
     from mutant_strain.tui import (
+        EQUIVALENT_HINT,
         WORKER_POLL_SECONDS,
         CodeView,
         LiveApp,
         MutationMap,
         RunHeader,
         TuiConsole,
+        change,
         diff_view,
         header_row,
+        mutant_details,
         run_position,
+        state_text,
+        whole_change,
     )
 
 SOURCE = "int clamp(int a, int b)\n{\n    if (a < b)\n        return a;\n    return b;\n}\n"
@@ -83,6 +92,123 @@ class DiffViewTest(unittest.TestCase):
         first = Mutant("f.cpp", 1, 1, 0, "aor", "+", "-")
         self.assertEqual(
             text_of(diff_view("+x\ny\n", first, context=2)).splitlines(), ["- 1 │ +x", "+ 1 │ -x", "  2 │ y"]
+        )
+
+
+@unittest.skipUnless(HAS_TEXTUAL, "the TUI needs Textual")
+class ChangeCellTest(unittest.TestCase):
+    def cell(self, operator: str, original: str, replacement: str) -> str:
+        return change(Mutant("src/clamp.cpp", 3, 5, 40, operator, original, replacement)).plain
+
+    def test_an_operator_is_shown_with_its_replacement(self) -> None:
+        self.assertEqual(change(MUTANT).plain, "< → <=")
+
+    def test_what_replaces_a_statement_is_green_as_the_replacement_of_an_operator_is(self) -> None:
+        self.assertEqual(change(Mutant("src/clamp.cpp", 3, 5, 40, "sdl", "g();", "if (false) { g(); }")).style, "green")
+
+    def test_a_statement_is_shown_by_what_becomes_of_it_in_no_more_room_than_an_operator_takes(self) -> None:
+        for (operator, original, replacement), shown in {
+            ("sdl", "count(item);", "if (false) { count(item); }"): "skipped",
+            ("sdl", "{", "{ return;"): "return;",
+            ("rvr", "first + second * third", "!(first + second * third)"): "!(…)",
+            ("rvr", "count", "(count) == 0"): "… == 0",
+            ("rvr", "node", "((void)(node), nullptr)"): "nullptr",
+            ("rvr", "node", "((void)(node), (void *)0)"): "NULL",
+            ("rvr", "true", "false"): "false",
+        }.items():
+            with self.subTest(replacement=replacement):
+                self.assertEqual(self.cell(operator, original, replacement), shown)
+                self.assertLessEqual(len(shown), len(self.cell("lcr", "&&", "||")))
+
+
+@unittest.skipUnless(HAS_TEXTUAL, "the TUI needs Textual")
+class MutantDetailsTest(unittest.TestCase):
+    """The details of the mutant that a table selects: a row for each fact, with its label at the left."""
+
+    def setUp(self) -> None:
+        self.console = make_console()
+        run_two_mutants(self.console)
+        self.state = self.console.live_state
+        self.state.durations = {SECOND_MUTANT.id: 1.234}
+        tests = ("sample_tests", "other_tests")
+        self.survivor = CombinedResult(
+            SECOND_MUTANT, MutantState.SURVIVED, SurvivorKind.NOT_DETECTED, "clamp(int, int)", (), tests
+        )
+        self.killed = CombinedResult(MUTANT, MutantState.KILLED, None, None, tests, tests)
+
+    def facts(self, entry: CombinedResult) -> "Table":
+        """The table of facts of the details of `entry`, after checking that a blank line comes before the source."""
+        details = mutant_details(self.state, entry)
+        assert isinstance(details, Group)
+        facts, blank, _ = details.renderables
+        assert isinstance(facts, Table) and isinstance(blank, Text)
+        self.assertEqual(blank.plain, "")
+        return facts
+
+    def rows(self, entry: CombinedResult) -> "dict[str, Text]":
+        """The rows of the details of `entry`, by label."""
+        facts = self.facts(entry)
+        labels = [label.plain.strip() for label in facts.columns[0].cells if isinstance(label, Text)]
+        values = [Text(value) if isinstance(value, str) else value for value in facts.columns[1].cells]
+        return {label: value for label, value in zip(labels, values, strict=True) if isinstance(value, Text)}
+
+    def test_a_survivor_shows_its_id_with_how_to_ignore_it_and_what_it_survived(self) -> None:
+        rows = self.rows(self.survivor)
+
+        self.assertEqual(list(rows), ["id", "state", "operator", "function", "coverage", "survived", "hint", "time"])
+        identity = rows["id"]
+        self.assertEqual(
+            [(identity.plain[span.start : span.end], span.style) for span in identity.spans],
+            [(SECOND_MUTANT.id, "bold"), ("  " + EQUIVALENT_HINT, "dim")],
+        )
+        self.assertEqual(rows["state"].plain, state_text(MutantState.SURVIVED).plain)
+        self.assertEqual(rows["operator"].plain, "ror  < → >=")
+        self.assertEqual(rows["function"].plain, "clamp(int, int)")
+        executions = self.state.contexts[SECOND_MUTANT.id].executions
+        self.assertEqual(rows["coverage"].plain, execution_summary(3, executions))
+        self.assertEqual(rows["survived"].plain, "not_detected under sample_tests, other_tests")
+        self.assertEqual((rows["hint"].plain, rows["hint"].style), (hint(self.survivor), "yellow"))
+        self.assertEqual(rows["time"].plain, "1.23s")
+
+    def test_a_survivor_of_no_kind_shows_only_the_tests_it_survived(self) -> None:
+        rows = self.rows(replace(self.survivor, survivor=None))
+
+        self.assertEqual(rows["survived"].plain, "under sample_tests, other_tests")
+
+    def test_a_killed_mutant_shows_its_id_alone_and_the_tests_that_killed_it(self) -> None:
+        rows = self.rows(self.killed)
+
+        self.assertEqual(list(rows), ["id", "state", "operator", "function", "coverage", "killed by"])
+        self.assertEqual(rows["id"].plain, MUTANT.id)
+        self.assertEqual(rows["function"].plain, "unknown")
+        self.assertEqual(rows["killed by"].plain, "sample_tests, other_tests")
+
+    def test_a_survivor_warns_of_the_safety_nets_off_without_which_it_may_survive(self) -> None:
+        nets = [
+            RelaxedSafetyNet(SafetyNet.ASAN, Level.IGNORE, ASAN_OFF),
+            RelaxedSafetyNet(SafetyNet.UBSAN, Level.IGNORE, ASAN_OFF),
+        ]
+        self.console.safety_nets_checked(nets, [])
+
+        caution = self.rows(self.survivor)["caution"]
+
+        expected = "asan, ubsan off: this mutant may survive only because of that; 4 Stats explains"
+        self.assertEqual((caution.plain, caution.style), (expected, "bold red"))
+        self.assertNotIn("caution", self.rows(self.killed))
+
+    def test_each_fact_takes_one_line(self) -> None:
+        facts = self.facts(self.survivor)
+
+        self.assertEqual(len(text_of(facts).splitlines()), len(facts.rows))
+
+    def test_a_label_stays_on_one_line_in_a_narrow_panel(self) -> None:
+        self.assertIn("killed by", text_of(self.facts(self.killed), width=14))
+
+    def test_the_whole_change_shows_the_original_in_red_and_its_replacement_in_green(self) -> None:
+        shown = whole_change(SECOND_MUTANT)
+
+        self.assertEqual(
+            [(shown.plain[span.start : span.end], span.style) for span in shown.spans], [("<", "red"), (">=", "green")]
         )
 
 
@@ -324,6 +450,19 @@ class LiveAppTest(unittest.IsolatedAsyncioTestCase):
             # A grey bar, where a test given every mutant and killing none of them has a red one.
             self.assertEqual({span.style for span in rows["other_tests"][2].spans if span.end > span.start}, {"grey23"})
             self.assertEqual(text_of(rows["sample_tests"][1]).strip(), "50.0%")
+
+    async def test_the_slowest_mutants_show_a_returned_value_by_what_replaces_it(self) -> None:
+        value = Mutant("src/clamp.cpp", 4, 16, SOURCE.index("a;"), "rvr", "a", "(a) == 0")
+        async with self.app.run_test(size=SIZE) as pilot:
+            self.console.stage_started("Test 1/1: sample_tests")
+            self.console.plan([value])
+            self.console.mutant_started(0, SOURCE, value)
+            self.console.mutant_evaluated(survived(value), SOURCE, LINE_COVERAGE)
+            self.console.mutant_finished(0, MutantState.SURVIVED)
+            await pilot.press("4")
+            await self.settle(pilot)
+            slowest = self.app.query_one("#stats-slowest", DataTable)
+            self.assertEqual(text_of(slowest.get_row_at(0)[3]).strip(), "… == 0")
 
     def test_a_row_of_the_statistics_has_the_counts_at_the_right_and_the_survivors_in_red(self) -> None:
         row = self.app.tally_row(Tally("ror", 3, 2, 1), Text("2"))

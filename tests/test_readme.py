@@ -8,7 +8,7 @@ from pathlib import Path
 from types import ModuleType
 
 from mutant_strain.config import DEFAULT_ASSERTIONS, KNOWN_KEYS
-from mutant_strain.replacements import NEGATIONS, OPERATOR_CLASSES, REPLACEMENTS
+from mutant_strain.replacements import NEGATIONS, OPERATOR_CLASSES, REPLACEMENTS, STATEMENT_CLASSES
 from mutant_strain.results import SCORED_STATES, MutantState
 from mutant_strain.safety_nets import DEFAULT_LEVELS, SafetyNet
 
@@ -88,7 +88,7 @@ class WhatIsMutatedTest(unittest.TestCase):
         for line in section("### What is mutated").splitlines():
             cells = line.replace("\\|", "\N{BROKEN BAR}").split("|")
             first = FIRST_CELL.match(line)
-            if first is not None and first.group(1) in OPERATOR_CLASSES:
+            if first is not None and first.group(1) in OPERATOR_CLASSES and first.group(1) not in STATEMENT_CLASSES:
                 operators = re.findall(r"`([^`]+)`", cells[2].replace("\N{BROKEN BAR}", "|"))
                 listed.setdefault(first.group(1), set()).update(operators)
         expected: dict[str, set[str]] = {}
@@ -96,6 +96,15 @@ class WhatIsMutatedTest(unittest.TestCase):
             expected.setdefault(operator_class, set()).add(operator)
 
         self.assertEqual(listed, expected)
+
+    def test_the_table_of_statements_lists_their_classes(self) -> None:
+        listed = [
+            first.group(1)
+            for first in map(FIRST_CELL.match, section("### What is mutated").splitlines())
+            if first is not None and first.group(1) in STATEMENT_CLASSES
+        ]
+
+        self.assertEqual(tuple(dict.fromkeys(listed)), STATEMENT_CLASSES)
 
     def test_the_classes_it_names_for_the_operators_key_are_the_ones_there_are(self) -> None:
         [paragraph] = [text for text in section("## Configuration").split("\n\n") if text.startswith("`operators`")]

@@ -4,6 +4,7 @@ import tempfile
 import threading
 import unittest
 from collections import Counter
+from collections.abc import Sequence
 from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -797,36 +798,72 @@ class BannerTest(unittest.TestCase):
 
 
 class MutantsForTest(unittest.TestCase):
+    def mutants(
+        self, options: RunOptions, config: Config, file: str, text: str, executed: Sequence[int]
+    ) -> list[Mutant]:
+        """The mutants of `text`, the source `file` of which the lines `executed` ran, in a run of `options`."""
+        runner = object.__new__(Runner)
+        runner.engine = Engine.LEXER
+        runner.options = options
+        runner.config = config
+        runner.since = None
+        runner.sites = {}
+        runner.statements = {}
+        runner.compile_time_candidates = {}
+        runner.runtime_lines = {}
+        coverage = FileCoverage({line: LineCoverage(1, 0, 0) for line in executed})
+        return runner.mutants_for(SourceFile(Path("/work", file), file, text, coverage))
+
     def test_the_mutants_of_a_source_are_of_the_classes_the_project_asks_for(self) -> None:
+        mutants = self.mutants(
+            RunOptions(Path("/work/build")),
+            Config(operators=("bor",)),
+            "src/a.cpp",
+            "int f(int a) { return a + 1 & 3; }",
+            [1],
+        )
+
+        self.assertEqual([mutant.replacement for mutant in mutants], ["|"])
+
+    def test_the_statements_of_a_source_have_mutants_but_not_the_calls_of_assertions(self) -> None:
+        config = Config(operators=("sdl", "rvr"), assertions=("check",))
+        text = "bool f(int* p) { check(p); *p = 1; return p; }"
+        mutants = self.mutants(RunOptions(Path("/work/build")), config, "src/a.c", text, [1])
+
+        self.assertEqual(
+            [(mutant.operator, mutant.replacement) for mutant in mutants],
+            [("sdl", "if (0) { *p = 1; }"), ("rvr", "!(p)")],
+        )
+
+    def test_a_line_that_another_unit_runs_is_not_one_only_evaluated_at_compile_time(self) -> None:
         runner = object.__new__(Runner)
         runner.engine = Engine.LEXER
         runner.options = RunOptions(Path("/work/build"))
-        runner.config = Config(operators=("bor",))
-        runner.since = None
-        runner.sites = {}
-        runner.compile_time_candidates = {}
-        runner.runtime_lines = {}
-        coverage = FileCoverage({1: LineCoverage(1, 0, 0)})
-        source = SourceFile(Path("/work/src/a.cpp"), "src/a.cpp", "int f(int a) { return a + 1 & 3; }", coverage)
-
-        self.assertEqual([mutant.replacement for mutant in runner.mutants_for(source)], ["|"])
-
-    def test_the_mutants_of_a_line_are_no_more_than_the_run_allows(self) -> None:
-        runner = object.__new__(Runner)
-        runner.engine = Engine.LEXER
-        runner.options = RunOptions(Path("/work/build"), max_per_line=1)
         runner.config = Config()
         runner.since = None
         runner.sites = {}
+        runner.statements = {}
         runner.compile_time_candidates = {}
         runner.runtime_lines = {}
-        coverage = FileCoverage({1: LineCoverage(1, 0, 0), 2: LineCoverage(1, 0, 0)})
-        text = "int f(int a) { return a + 1 & 3; }\nint g(int a) { return a - 1; }\n"
-        source = SourceFile(Path("/work/src/a.cpp"), "src/a.cpp", text, coverage)
+        text = "constexpr int twice(int v) {\n  return v * 2;\n}\n"
+        for executed in ([], [1, 2]):
+            coverage = FileCoverage({line: LineCoverage(1, 0, 0) for line in executed})
+            runner.mutants_for(SourceFile(Path("/work/src/a.h"), "src/a.h", text, coverage))
 
-        self.assertEqual(
-            [(mutant.line, mutant.replacement) for mutant in runner.mutants_for(source)], [(1, "-"), (2, "+")]
-        )
+        self.assertEqual(runner.not_mutated_at_compile_time(), [])
+
+    def test_a_body_that_only_runs_at_compile_time_is_left_at_once_where_its_function_is_named(self) -> None:
+        text = "constexpr void set(int& v)\n{\n  v = 1;\n  w = 2;\n}\n"
+        options = RunOptions(Path("/work/build"), compile_time=True)
+        mutants = self.mutants(options, Config(operators=("sdl",)), "src/a.cpp", text, [])
+
+        self.assertEqual([(mutant.line, mutant.replacement) for mutant in mutants][:1], [(2, "{ return;")])
+
+    def test_the_mutants_of_a_line_are_no_more_than_the_run_allows(self) -> None:
+        text = "int f(int a) { return a + 1 & 3; }\nint g(int a) { return a - 1; }\n"
+        mutants = self.mutants(RunOptions(Path("/work/build"), max_per_line=1), Config(), "src/a.cpp", text, [1, 2])
+
+        self.assertEqual([(mutant.line, mutant.replacement) for mutant in mutants], [(1, "-"), (2, "+")])
 
 
 class FindSitesTest(unittest.TestCase):

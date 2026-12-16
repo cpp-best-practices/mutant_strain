@@ -5,6 +5,7 @@ import enum
 import fnmatch
 import hashlib
 import re
+from collections import Counter
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
@@ -12,6 +13,7 @@ from . import cppcheck_engine, lexer_engine, tree_sitter_engine
 from .lexer import Token, TokenKind, closing_bracket, compiled, is_operator, nesting_change, tokenize
 from .operator_sites import EngineError, OperatorSite, ParsingEngine
 from .replacements import NEGATIONS, OPERATOR_CLASSES, REPLACEMENTS
+from .statements import LEFT_AT_ONCE, STATEMENT_DELETION, StatementSite, is_c_source, statement_sites
 from .streams import SHIFTS, stream_operators
 
 MUTATE_OFF = "mutate-off"
@@ -122,23 +124,50 @@ def mutants_at(
     lines: Collection[int] | None = None,
     max_per_line: int | None = None,
     operators: Collection[str] = OPERATOR_CLASSES,
+    statements: Sequence[StatementSite] = (),
 ) -> list[Mutant]:
-    """The mutants of the `sites` on `lines` that belong to one of the classes `operators`."""
+    """The mutants of the `sites` and `statements` on `lines` that belong to one of the classes `operators`.
+
+    A mutant of a statement counts as on the line that reaches it. Where `max_per_line` leaves out mutants of a line,
+    those of its operators come first.
+    """
     mutants: list[Mutant] = []
-    per_line: dict[int, int] = {}
+    per_line: Counter[int] = Counter()
+    for reached, mutant in (
+        *_operator_mutants(file, sites, operators),
+        *_statement_mutants(file, statements, operators),
+    ):
+        if lines is not None and reached not in lines:
+            continue
+        if max_per_line is not None and per_line[mutant.line] >= max_per_line:
+            continue
+        per_line[mutant.line] += 1
+        mutants.append(mutant)
+    return sorted(mutants, key=lambda mutant: mutant.offset)
+
+
+def _operator_mutants(
+    file: str, sites: Sequence[OperatorSite], operators: Collection[str]
+) -> Iterator[tuple[int, Mutant]]:
+    """The mutants of the operators at `sites` of the classes `operators`, each with its line."""
     for site in sites:
         table = NEGATIONS if site.negates else REPLACEMENTS
-        if site.text not in table or (lines is not None and site.line not in lines):
+        if site.text not in table:
             continue
         operator, replacements = table[site.text]
-        if operator not in operators:
-            continue
-        for replacement in replacements:
-            if max_per_line is not None and per_line.get(site.line, 0) >= max_per_line:
-                break
-            per_line[site.line] = per_line.get(site.line, 0) + 1
-            mutants.append(Mutant(file, site.line, site.column, site.offset, operator, site.text, replacement))
-    return mutants
+        if operator in operators:
+            for replacement in replacements:
+                yield site.line, Mutant(file, site.line, site.column, site.offset, operator, site.text, replacement)
+
+
+def _statement_mutants(
+    file: str, statements: Sequence[StatementSite], operators: Collection[str]
+) -> Iterator[tuple[int, Mutant]]:
+    """The mutants of `statements` of the classes `operators`, each with the line that reaches it."""
+    for site in statements:
+        if site.operator in operators:
+            mutant = Mutant(file, site.line, site.column, site.offset, site.operator, site.original, site.replacement)
+            yield site.reached, mutant
 
 
 def generate_mutants(
@@ -148,8 +177,16 @@ def generate_mutants(
     max_per_line: int | None = None,
     engine: Engine = Engine.LEXER,
     operators: Collection[str] = OPERATOR_CLASSES,
+    assertions: Sequence[str] = (),
 ) -> list[Mutant]:
-    return mutants_at(file, operator_sites(engine, source), lines, max_per_line, operators)
+    """The mutants of `source`, the text of `file`: see `mutants_at`, and `statement_sites` for `assertions`."""
+    statements = statement_sites(source, is_c_source(file), assertions)
+    return mutants_at(file, operator_sites(engine, source), lines, max_per_line, operators, statements)
+
+
+def skips_a_statement(mutant: Mutant) -> bool:
+    """Whether `mutant` skips one statement, rather than the whole body of a function."""
+    return mutant.operator == STATEMENT_DELETION and mutant.replacement != LEFT_AT_ONCE
 
 
 def describe_mutant(mutant: Mutant) -> str:

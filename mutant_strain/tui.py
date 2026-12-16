@@ -44,8 +44,10 @@ from .live_state import (
 )
 from .mutators import Mutant, apply_mutant, describe_mutant
 from .report import format_score, hint
+from .replacements import STATEMENT_CLASSES
 from .results import DETECTED_STATES, CombinedResult, MutantResult, MutantState
 from .safety_nets import Level, RelaxedSafetyNet, SafetyNet
+from .statements import short_replacement
 
 REFRESH_SECONDS = 0.1
 SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -186,8 +188,19 @@ def table(table_id: str, classes: str = "panel") -> DataTable[RenderableType]:
     )
 
 
-def change(mutant: Mutant) -> Text:
+def whole_change(mutant: Mutant) -> Text:
     return Text.assemble((mutant.original, "red"), " → ", (mutant.replacement, "green"))
+
+
+def change(mutant: Mutant) -> Text:
+    """The change for a table, whose column has room for an operator and its replacement.
+
+    A statement or a returned value can be as long as its line, so only what replaces it is shown, in short: the
+    location says where it is, and the details show the whole change.
+    """
+    if mutant.operator not in STATEMENT_CLASSES:
+        return whole_change(mutant)
+    return Text(short_replacement(mutant.replacement), style="green")
 
 
 def map_category(state: str) -> str:
@@ -247,13 +260,14 @@ def mutant_details(state: LiveState, entry: CombinedResult) -> RenderableType:
     mutant = entry.mutant
     context = state.contexts[mutant.id]
     facts = Table.grid(padding=(0, 1))
-    facts.add_column(min_width=DETAIL_LABEL_WIDTH, no_wrap=True)
+    # `detail_row` pads each label to `DETAIL_LABEL_WIDTH`.
+    facts.add_column(no_wrap=True)
     facts.add_column()
     survived = entry.state is MutantState.SURVIVED
     mutant_id = Text.assemble((mutant.id, "bold"), ("  " + EQUIVALENT_HINT, "dim")) if survived else mutant.id
     detail_row(facts, "id", mutant_id)
     detail_row(facts, "state", state_text(entry.state))
-    detail_row(facts, "operator", Text.assemble(f"{mutant.operator}  ", change(mutant)))
+    detail_row(facts, "operator", Text.assemble(f"{mutant.operator}  ", whole_change(mutant)))
     detail_row(facts, "function", entry.function or "unknown")
     detail_row(facts, "coverage", execution_summary(mutant.line, context.executions))
     hiding = state.bug_hiding_nets()

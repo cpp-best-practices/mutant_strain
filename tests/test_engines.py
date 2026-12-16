@@ -9,6 +9,8 @@ from mutant_strain import NAME, cppcheck_engine, mutators, tree_sitter_engine
 from mutant_strain.mutators import Engine, apply_mutant, generate_mutants, operator_sites, resolve_engine
 from mutant_strain.operator_sites import EngineError, OperatorSite
 
+from .tools import OPERATORS_ONLY
+
 # The shared cases are a mixin, so unittest does not run them without an engine; only the type checker sees a TestCase.
 if TYPE_CHECKING:
     EngineCasesBase = unittest.TestCase
@@ -24,7 +26,7 @@ class EngineCases(EngineCasesBase):
     def summary(self, source: str) -> list[tuple[int, str, str]]:
         return [
             (mutant.line, mutant.original, mutant.replacement)
-            for mutant in generate_mutants("f.cpp", source, engine=self.engine)
+            for mutant in generate_mutants("f.cpp", source, engine=self.engine, operators=OPERATORS_ONLY)
         ]
 
     def test_binary_operators_are_mutated(self) -> None:
@@ -137,13 +139,15 @@ class EngineCases(EngineCasesBase):
 
     def test_locations_count_characters(self) -> None:
         source = 'int f(int a, int b) {\n\tauto s = "é"; return a == b;\n}\n'
-        mutant = generate_mutants("f.cpp", source, engine=self.engine)[0]
+        mutant = generate_mutants("f.cpp", source, engine=self.engine, operators=OPERATORS_ONLY)[0]
         self.assertEqual((mutant.line, mutant.column, mutant.offset), (2, 25, source.index("==")))
         self.assertEqual(apply_mutant(source, mutant), source.replace("==", "!="))
 
     def test_line_filter_and_max_per_line(self) -> None:
         source = "int f(int a, int b) {\n  int c = a < b;\n  return a - c;\n}\n"
-        mutants = generate_mutants("f.cpp", source, lines={2}, max_per_line=1, engine=self.engine)
+        mutants = generate_mutants(
+            "f.cpp", source, lines={2}, max_per_line=1, engine=self.engine, operators=OPERATORS_ONLY
+        )
         self.assertEqual([(mutant.line, mutant.replacement) for mutant in mutants], [(2, "<=")])
 
     def test_declarators_are_not_mutated(self) -> None:

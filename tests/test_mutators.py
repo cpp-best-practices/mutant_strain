@@ -2,11 +2,15 @@ import unittest
 from collections.abc import Sequence
 
 from mutant_strain.config import DEFAULT_ASSERTIONS
-from mutant_strain.mutators import Mutant, Suppressions, apply_mutant, generate_mutants, suppressions
+from mutant_strain.mutators import Mutant, Suppressions, apply_mutant, generate_mutants, mutants_at, suppressions
+from mutant_strain.operator_sites import OperatorSite
+
+from .tools import OPERATORS_ONLY
 
 
 def summary(source: str) -> list[tuple[str, str, str]]:
-    return [(mutant.operator, mutant.original, mutant.replacement) for mutant in generate_mutants("f.cpp", source)]
+    mutants = generate_mutants("f.cpp", source, operators=OPERATORS_ONLY)
+    return [(mutant.operator, mutant.original, mutant.replacement) for mutant in mutants]
 
 
 class GenerateMutantsTest(unittest.TestCase):
@@ -147,6 +151,14 @@ class GenerateMutantsTest(unittest.TestCase):
         mutants = generate_mutants("f.cpp", "a < b && c + d;", max_per_line=2, operators=("lcr", "aor"))
         self.assertEqual([(mutant.operator, mutant.replacement) for mutant in mutants], [("lcr", "||"), ("aor", "-")])
 
+    def test_a_site_that_no_class_replaces_has_no_mutant_and_those_after_it_still_do(self) -> None:
+        sites = [OperatorSite("~", 1, 1, 0, negates=True), OperatorSite("+", 1, 5, 4)]
+        self.assertEqual([mutant.replacement for mutant in mutants_at("f.cpp", sites)], ["-"])
+
+    def test_a_source_in_c_has_the_mutants_of_c(self) -> None:
+        [mutant] = generate_mutants("f.c", "char *f(char *s) { return s; }", operators=("rvr",))
+        self.assertEqual(mutant.replacement, "((void)(s), (void *)0)")
+
     def test_locations(self) -> None:
         mutant = generate_mutants("f.cpp", "int x;\n  y == z;")[0]
         self.assertEqual((mutant.line, mutant.column, mutant.end_column, mutant.offset), (2, 5, 7, 11))
@@ -171,7 +183,7 @@ class MutantIdTest(unittest.TestCase):
 class ApplyMutantTest(unittest.TestCase):
     def test_replaces_only_the_operator(self) -> None:
         source = "int f() { return a < b; }"
-        mutant = generate_mutants("f.cpp", source)[0]
+        mutant = generate_mutants("f.cpp", source, operators=OPERATORS_ONLY)[0]
         self.assertEqual(apply_mutant(source, mutant), "int f() { return a <= b; }")
 
 
@@ -187,10 +199,13 @@ CALLS = """void f(int a, int b) {
 """
 
 
-def suppressed(source: str, arid: tuple[str, ...] = ARID) -> list[tuple[int, str, str]]:
+def suppressed(
+    source: str, arid: tuple[str, ...] = ARID, operators: tuple[str, ...] = OPERATORS_ONLY
+) -> list[tuple[int, str, str]]:
     """Each operator of `source` that is suppressed, with why, as (line, operator, reason)."""
     where = suppressions(source, arid)
-    reasons = {(mutant.line, mutant.original): where.reason(mutant) for mutant in generate_mutants("f.cpp", source)}
+    mutants = generate_mutants("f.cpp", source, operators=operators)
+    reasons = {(mutant.line, mutant.original): where.reason(mutant) for mutant in mutants}
     return [(line, operator, reason) for (line, operator), reason in reasons.items() if reason is not None]
 
 
@@ -216,6 +231,15 @@ class SuppressionsTest(unittest.TestCase):
     def test_an_arid_call_suppresses_what_is_between_its_parentheses_and_nothing_else_on_its_lines(self) -> None:
         call = "inside a call that an arid pattern matches"
         self.assertEqual(suppressed(CALLS), [(2, ">", call), (2, "&&", call), (3, "<", call), (4, "+", call)])
+
+    def test_skipping_an_arid_call_is_suppressed(self) -> None:
+        self.assertEqual(
+            suppressed(CALLS, operators=("sdl",)),
+            [
+                (4, 'LOG_INFO("sum", a + b);', "inside a call that an arid pattern matches"),
+                (5, 'LOG_INFO("equal");', "inside a call that an arid pattern matches"),
+            ],
+        )
 
     def test_the_calls_inside_an_arid_call_are_part_of_it(self) -> None:
         source = 'spdlog::info("{} {}", f(a + b), (c - d)); keep(e * g);\n'
