@@ -278,8 +278,10 @@ class PreprocessingTest(unittest.TestCase):
 class CompilerMacrosTest(unittest.TestCase):
     def definitions(self, *arguments: str) -> tuple[str, ...]:
         with tempfile.TemporaryDirectory() as directory:
-            file = Path(directory) / arguments[-1]
-            preprocessing = CompileCommand(Path(directory), file, arguments).preprocessing(file)
+            # Resolved, as the database of the build has each source: macOS reaches the folder through a symlink.
+            folder = Path(directory).resolve()
+            file = folder / arguments[-1]
+            preprocessing = CompileCommand(folder, file, arguments).preprocessing(file)
         assert preprocessing is not None
         return preprocessing.definitions
 
