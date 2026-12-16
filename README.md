@@ -345,7 +345,8 @@ file the null pointer is `(void *)0`, and a statement is skipped with `if (0)`. 
 parameters in parentheses, as in `[&] { flush(); }`, are not read as statements, and have no mutant; the bodies of
 constructors and destructors, which have no type to say that they return nothing, are not left at once.
 
-[`operators`](#configuration) chooses the classes.
+[`operators`](#configuration) chooses the classes, and [Why each class](#why-each-class) says what a survivor of each
+class tells about the tests.
 
 Three engines find the operators, and the choice does not change the outcome of a mutant, only which mutants there
 are:
@@ -395,6 +396,67 @@ and `#endif` that it has no token of has the operators of the lexer.
 `constexpr` and `consteval` functions that only the compiler evaluates run no line, so no test "executes" them.
 mutant_strain finds them in the files the test programs are compiled from, lists their lines as not mutated, and mutates
 them with `--compile-time`: a mutant that makes a `static_assert` fail is `killed_at_compile_time`.
+
+### Why each class
+
+A surviving mutant says that no test detects a change to the code, and what the change was says what the tests miss.
+Some classes make changes that point at a gap in the tests more often than others. `--order effectiveness`, the
+default, tries the classes in the order below, the cheapest mutants first within a rank, and `--max-per-line` keeps
+the mutants of a line whose classes come first. The rank follows what studies of mutation testing found, and the
+classes of one rank are as effective as far as the studies tell:
+
+1. **`ror`, `lcr` and `sdl`.** [Just et al.](https://doi.org/10.1145/2635868.2635929) compared mutants with 357 real
+   faults of five Java projects. Relational operator replacement, conditional operator replacement and statement
+   deletion "mutants are more often coupled to real faults than other mutants", and none of the three "is known to
+   generate a disproportionate number of equivalent mutants". At Google, which shows surviving mutants in code
+   review, the feedback of developers rated 84.1% of the relational operator mutants productive, and "ROR, LCR, and
+   SBR mutants show similar productivity" ([Petrović et al.](https://arxiv.org/abs/2102.11378)): those of
+   relational operators, logical connectors and removed statement blocks.
+   - A survivor of `ror` says that no test tells the limit of a comparison from the values beside it. In tinyxml2,
+     `input < 0x80` and `input < 0x800` in the UTF-8 encoder survive as `<=`: no test encodes a code point at a
+     limit. It is an equivalent mutant where the limit cannot change the result, as `while (i < j)` in a reversal of
+     digits, where `i == j` swaps a digit with itself.
+   - A survivor of `lcr` says that no test makes the two conditions differ. tinyxml2's
+     `FirstChild() && FirstChild()->ToText()` survives as `||`: no test asks an element without children for its
+     text, which with `||` would dereference a null pointer.
+   - A skipped statement that survives says that no test checks what it does. tinyxml2's tests never print a CDATA
+     section, so `Write( "<![CDATA[" );` can be skipped. A body that is left at once and survives belongs to a
+     pseudo-tested function: the tests run it, yet none fails without it. [Niedermayr et
+     al.](https://arxiv.org/abs/1611.07163) named such functions, and [Vera-Pérez et
+     al.](https://arxiv.org/abs/1807.05030) found that "pseudo-tested methods exist in all our subjects". A skipped
+     statement is an equivalent mutant where what it sets is set again before it is read, or never read, as
+     `va_end(va);` or a counter of the memory pools of tinyxml2.
+2. **`rvr`.** A survivor says that no test checks what a function returns. zlib's `test/example.c` calls
+   `gzputc(file, 'h');` and `deflateParams(...)` and never looks at the result, and tinyxml2's tests never check what
+   `XMLUtil::ToInt` returns when it succeeds. [PIT](https://pitest.org/quickstart/mutators/), the mutation tester for
+   Java, replaces returned values without being asked (`TRUE_RETURNS`, `FALSE_RETURNS`, `PRIMITIVE_RETURNS`,
+   `NULL_RETURNS` and `EMPTY_RETURNS`), but the studies above did not measure these mutants, so `rvr` ranks below the
+   classes that they did. It is an equivalent mutant where the callers cannot tell the values apart: zlib's helpers
+   in `gzread.c` and `gzwrite.c` return 0 for success and -1 for an error, and their callers compare only with -1,
+   so `(0) == 0`, which is 1, is a success as well; and where a check of the CPU only chooses between a fast way and
+   a slow way to the same result.
+3. **`aor` and `asr`.** At Google "AOR and UOI mutants show noticeably lower productivity" than the other three. A
+   survivor says that no test checks a computed value exactly. In tinyxml2, `p += 2` survives as `p -= 2` in the
+   normalisation of newlines: no test compares the text of a CR LF input. It is an equivalent mutant where an
+   operand makes no difference, as `value * 1` and `value / 1`.
+4. **`uod`, `uor`, `bor`, `sor` and `bsr`.** No study above measured them. Google's UOI inserts a unary operator
+   (`a` becomes `a++` or `a--`, and `b` becomes `!b`), where `uod` takes the effect of a `!` or a `-` away.
+   - A survivor of `uod` most often says that no test takes the other branch: 19 of the 23 in tinyxml2,
+     double-conversion and zlib were on a branch that no test takes, as `!state->again` at the end of the error
+     checks of zlib's `gzread.c`, which decides only after an error. Of those reached, tinyxml2's
+     `if ( !hadError )` is one.
+   - A survivor of `uor` says that no test checks the value that a step gives. zlib's copy loops in `inffast.c`
+     (`*out++ = *from++;`) run in its coverage test, which checks what `inflate` returns and not what it writes;
+     tinyxml2 counts its allocations (`++_nAllocs`) for no test to read. It is an equivalent mutant where another
+     value is as valid: a step the other way in `longest_match` of zlib's `deflate.c` finds another match, and the
+     stream that it gives is as valid, which only its size would tell.
+   - A survivor of `bor`, `sor` or `bsr` says that no test checks the bits that a mask keeps, a shift moves or a
+     flag sets. zlib's coverage test collects the header of a gzip stream with `inflateGetHeader` and checks what
+     `inflate` returns, not the header: `(hold >> 8) & 1`, its text flag, survives as `|` and as `<<`. zlib's
+     `example.c` prints the flags that `zlibCompileFlags` shifts into place and compares none of them. It is an
+     equivalent mutant where other bits give output that is as valid: `str & s->w_mask` as `|` picks another slot
+     of a hash chain, and `chain_length >>= 2` as `<<=` searches longer, so `deflate` finds other matches, which
+     only the size of the stream would tell.
 
 ### Build cache
 

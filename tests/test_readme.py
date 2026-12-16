@@ -8,7 +8,7 @@ from pathlib import Path
 from types import ModuleType
 
 from mutant_strain.config import DEFAULT_ASSERTIONS, KNOWN_KEYS
-from mutant_strain.replacements import NEGATIONS, OPERATOR_CLASSES, REPLACEMENTS, STATEMENT_CLASSES
+from mutant_strain.replacements import EFFECTIVENESS, NEGATIONS, OPERATOR_CLASSES, REPLACEMENTS, STATEMENT_CLASSES
 from mutant_strain.results import SCORED_STATES, MutantState
 from mutant_strain.safety_nets import DEFAULT_LEVELS, SafetyNet
 
@@ -110,6 +110,13 @@ class WhatIsMutatedTest(unittest.TestCase):
         [paragraph] = [text for text in section("## Configuration").split("\n\n") if text.startswith("`operators`")]
 
         self.assertEqual(tuple(re.findall(r"`([a-z]{3})`", paragraph)), OPERATOR_CLASSES)
+
+
+class WhyEachClassTest(unittest.TestCase):
+    def test_it_lists_the_classes_by_their_rank(self) -> None:
+        ranks = re.findall(r"^\d+\. \*\*(.+?)\*\*", section("### Why each class"), re.MULTILINE)
+
+        self.assertEqual(tuple(tuple(re.findall(r"`([a-z]{3})`", rank)) for rank in ranks), EFFECTIVENESS)
 
 
 class SafetyNetsTest(unittest.TestCase):
