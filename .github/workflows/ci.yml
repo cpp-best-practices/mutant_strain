@@ -31,6 +31,14 @@ jobs:
           python -m pip install --require-hashes -r requirements-ci.txt
           python -m pip install --no-deps --no-build-isolation -e .
 
+      # The tests of the cppcheck engine run cppcheck, and are skipped where it is missing. Ubuntu's package is the
+      # version that they were written with; Homebrew has a newer one, which they have not run with yet.
+      - name: Install cppcheck
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install --yes --no-install-recommends cppcheck
+          cppcheck --version
+
       - name: Test
         run: python -W error -m pytest
 
@@ -50,6 +58,12 @@ jobs:
         run: |
           python -m pip install --require-hashes -r requirements-ci.txt
           python -m pip install --no-deps --no-build-isolation -e .
+
+      # So that the coverage counts the tests of the cppcheck engine, which are skipped where cppcheck is missing.
+      - name: Install cppcheck
+        run: |
+          sudo apt-get update && sudo apt-get install --yes --no-install-recommends cppcheck
+          cppcheck --version
 
       - name: Test with branch coverage
         run: python -W error -m coverage run --branch -m pytest
