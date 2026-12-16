@@ -14,6 +14,7 @@ from typing import Any
 
 from . import NAME
 from .ctest import offline
+from .operator_sites import Preprocessing
 
 # Flags that write files; each is followed by its argument unless it is attached (`-MFdeps.d`).
 OUTPUT_FLAGS_WITH_ARGUMENT = frozenset({"-o", "-MF", "-MT", "-MQ"})
@@ -23,6 +24,13 @@ CMAKE_TRUE_VALUES = frozenset({"1", "ON", "YES", "TRUE", "Y"})
 # What `-x` calls C, and the file names a C compiler driver takes for C.
 C_LANGUAGES = frozenset({"c", "c-header", "cpp-output"})
 C_SUFFIXES = frozenset({".c", ".i"})
+# The options that name a folder of headers, attached (`-Iinclude`) or followed by it.
+INCLUDE_OPTIONS = ("-I", "-iquote", "-isystem", "-idirafter")
+# What a compiler prints for an object-like macro with `-dM`: its name, and its value after a space.
+DEFINED_MACRO = re.compile(r"#define (\w+)(?: (.*))?")
+# Options followed by an argument that the compiler must not see when it says which macros it defines: a language,
+# which `-dM` gives itself, and headers to include first, whose include guards and macros are no options of the build.
+NOT_FOR_MACROS = frozenset({"-x", "-include", "-imacros"})
 COMPILER_SETTING = re.compile(r'set\((CMAKE_CXX_COMPILER_(?:ID|VERSION)) "([^"]*)"\)')
 FILE_API_CLIENT = f"client-{NAME}"
 FILE_API_CODEMODEL = "codemodel-v2"
@@ -69,6 +77,61 @@ class CompileCommand:
         """Whether a C++ compiler driver, such as `g++-15` or `clang++`, runs: the words before the first option."""
         words = itertools.takewhile(lambda argument: not argument.startswith("-"), self.arguments)
         return any("++" in Path(word).name for word in words)
+
+    def preprocessing(self, file: Path) -> Preprocessing | None:
+        """What the preprocessor is given for `file`, the source of this command or a header that the source includes.
+
+        None when the compiler cannot say which macros it defines.
+        """
+        definitions = self.defined_macros()
+        if definitions is None:
+            return None
+        return Preprocessing((file.parent, *self.include_dirs()), definitions, self.is_c())
+
+    def include_dirs(self) -> list[Path]:
+        """The folders that the options of this command name for headers, in their order."""
+        folders: list[str] = []
+        # The first argument runs the compiler, and is no option.
+        for previous, argument in itertools.pairwise(self.arguments):
+            if previous in INCLUDE_OPTIONS:
+                folders.append(argument)
+                continue
+            option = next((option for option in INCLUDE_OPTIONS if argument.startswith(option)), None)
+            if option is not None and argument != option:
+                folders.append(argument.removeprefix(option))
+        return [(self.directory / folder).resolve() for folder in folders]
+
+    def defined_macros(self) -> tuple[str, ...] | None:
+        """Each object-like macro that the compiler defines with the options of this command, as `-DNAME=VALUE`.
+
+        The compiler prints them for an empty source of the language of this unit; None when it cannot be run.
+        """
+        language = "c" if self.is_c() else "c++"
+        arguments = [*self._options_for_macros(), "-x", language, "-dM", "-E", "-"]
+        try:
+            completed = subprocess.run(
+                arguments, cwd=self.directory, input="", capture_output=True, text=True, errors="replace", check=False
+            )
+        except OSError:
+            return None
+        if completed.returncode != 0:
+            return None
+        macros = (DEFINED_MACRO.fullmatch(line) for line in completed.stdout.splitlines())
+        return tuple(f"-D{macro[1]}={macro[2] or ''}" for macro in macros if macro is not None)
+
+    def _options_for_macros(self) -> list[str]:
+        """The options of the `-fsyntax-only` command without the source and without what `NOT_FOR_MACROS` names."""
+        arguments = self.syntax_only_arguments()[:-1]
+        kept = (
+            argument
+            for previous, argument in itertools.pairwise(arguments)
+            if previous not in NOT_FOR_MACROS
+            and argument not in NOT_FOR_MACROS
+            and not argument.startswith("-x")
+            and (self.directory / argument).resolve() != self.file
+        )
+        # The first argument runs the compiler.
+        return [arguments[0], *kept]
 
     def has_gcov_instrumentation(self) -> bool:
         arguments = self.arguments

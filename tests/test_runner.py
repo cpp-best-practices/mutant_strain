@@ -12,7 +12,7 @@ from unittest import mock
 
 from mutant_strain.estimate import BuildTimes, Order
 from mutant_strain.mutators import Engine, Mutant, Suppressions
-from mutant_strain.operator_sites import EngineError
+from mutant_strain.operator_sites import EngineError, Preprocessing
 from mutant_strain.results import CombinedResult, MutantResult, MutantState, SurvivorKind
 from mutant_strain.build import (
     BuildClock,
@@ -883,6 +883,9 @@ class FindSitesTest(unittest.TestCase):
     def setUp(self) -> None:
         self.runner = object.__new__(Runner)
         self.runner.engine = Engine.CPPCHECK
+        self.runner.database = CompilationDatabase([])
+        self.runner.compiled = {}
+        self.console = self.runner.console = mock.Mock()
         self.source = SourceFile(
             Path("/work/src/a.cpp"), "src/a.cpp", "bool f(int a) { return a < 1; }", FileCoverage()
         )
@@ -891,6 +894,89 @@ class FindSitesTest(unittest.TestCase):
         with mock.patch("mutant_strain.runner.operator_sites", return_value=mock.sentinel.sites) as operator_sites:
             self.assertIs(self.runner.find_sites(self.source), mock.sentinel.sites)
         operator_sites.assert_called_once_with(Engine.CPPCHECK, self.source.text)
+
+    def compiles(self, *sources: str) -> None:
+        """The build has a command for each of `sources`."""
+        self.runner.database = CompilationDatabase(
+            CompileCommand(Path("/work/build"), Path(source), ("g++", "-c", source)) for source in sources
+        )
+
+    def preprocessing_of(self, path: str) -> tuple[Path | None, Path] | None:
+        """The source of the command whose preprocessing the run asks for `path`, and the file it asks it for."""
+        with mock.patch.object(
+            CompileCommand, "preprocessing", autospec=True, return_value=mock.sentinel.preprocessing
+        ) as preprocessing:
+            found = self.runner.preprocessing_of(Path(path))
+        if found is None:
+            preprocessing.assert_not_called()
+            return None
+        self.assertIs(found, mock.sentinel.preprocessing)
+        (command, file), _ = preprocessing.call_args
+        return command.file, file
+
+    def test_cppcheck_reads_a_source_as_the_command_that_compiles_it(self) -> None:
+        self.compiles("/work/src/a.cpp")
+        self.assertEqual(self.preprocessing_of("/work/src/a.cpp"), (Path("/work/src/a.cpp"), Path("/work/src/a.cpp")))
+
+    def test_cppcheck_reads_a_header_as_the_command_of_the_first_source_that_includes_it(self) -> None:
+        self.compiles("/work/src/a.cpp", "/work/src/b.cpp", "/work/src/c.cpp")
+        header = Path("/work/include/a.hpp")
+        self.runner.compiled = {
+            Path("/work/build/c.o"): frozenset({Path("/work/src/c.cpp"), header}),
+            Path("/work/build/b.o"): frozenset({Path("/work/src/b.cpp"), header}),
+            Path("/work/build/a.o"): frozenset({Path("/work/src/a.cpp")}),
+        }
+        self.assertEqual(self.preprocessing_of(str(header)), (Path("/work/src/b.cpp"), header))
+
+    def test_a_file_that_the_build_does_not_read_is_read_alone(self) -> None:
+        self.compiles("/work/src/a.cpp")
+        self.runner.compiled = {Path("/work/build/a.o"): frozenset({Path("/work/src/a.cpp")})}
+        self.assertIsNone(self.preprocessing_of("/work/include/unused.hpp"))
+
+    def test_a_run_that_has_not_read_the_build_reads_a_header_alone(self) -> None:
+        with mock.patch("mutant_strain.runner.os.cpu_count", return_value=1):
+            self.runner.know_nothing_of_the_build()
+        self.assertIsNone(self.preprocessing_of("/work/include/a.hpp"))
+
+    def test_only_cppcheck_reads_a_source_as_the_build_does(self) -> None:
+        self.compiles("/work/src/a.cpp")
+        for engine in (Engine.LEXER, Engine.TREE_SITTER):
+            with self.subTest(engine=engine):
+                self.runner.engine = engine
+                self.assertIsNone(self.preprocessing_of("/work/src/a.cpp"))
+
+    def test_the_engine_is_given_how_the_build_reads_the_source(self) -> None:
+        preprocessing = Preprocessing((Path("/work/src"),), ("-DA=1",), is_c=False)
+        with (
+            mock.patch.object(self.runner, "preprocessing_of", return_value=preprocessing) as preprocessing_of,
+            mock.patch("mutant_strain.runner.operator_sites", return_value=mock.sentinel.sites) as operator_sites,
+        ):
+            self.runner.find_sites(self.source)
+        preprocessing_of.assert_called_once_with(self.source.path)
+        operator_sites.assert_called_once_with(Engine.CPPCHECK, self.source.text, preprocessing)
+        self.console.note.assert_not_called()
+
+    def test_a_source_that_cppcheck_cannot_parse_as_the_build_reads_it_is_read_alone(self) -> None:
+        preprocessing = Preprocessing((Path("/work/src"),), ("-DA=1",), is_c=False)
+        cannot_parse = EngineError("cppcheck cannot parse it, /work/include/b.hpp:3: syntax error [syntaxError]")
+        with (
+            mock.patch.object(self.runner, "preprocessing_of", return_value=preprocessing),
+            mock.patch(
+                "mutant_strain.runner.operator_sites", side_effect=[cannot_parse, mock.sentinel.sites]
+            ) as operator_sites,
+        ):
+            self.assertIs(self.runner.find_sites(self.source), mock.sentinel.sites)
+        self.assertEqual(
+            operator_sites.call_args_list,
+            [
+                mock.call(Engine.CPPCHECK, self.source.text, preprocessing),
+                mock.call(Engine.CPPCHECK, self.source.text),
+            ],
+        )
+        self.console.note.assert_called_once_with(
+            "src/a.cpp: cppcheck cannot parse it, /work/include/b.hpp:3: syntax error [syntaxError], with what the "
+            "build gives the preprocessor; it is read alone"
+        )
 
     def test_a_source_the_engine_cannot_parse_is_named_with_the_way_around_it(self) -> None:
         cannot_parse = EngineError("cppcheck cannot parse it, line 3")
@@ -1888,6 +1974,7 @@ class PrepareTest(unittest.TestCase):
         read.assert_called_once_with(Path("/build"))
         compiled_from.assert_called_once_with(Path("/build"), mock.sentinel.cache)
         self.assertEqual(units, {"unit_tests": {self.source: 1, self.header: 1}})
+        self.assertEqual(self.runner.compiled, compiled)
 
     def test_a_run_that_was_not_checked_is_checked_first(self) -> None:
         self.runner.checked = False
