@@ -5,6 +5,8 @@ import unittest
 from typing import Any
 from pathlib import Path
 
+from mutant_strain import cppcheck_engine
+
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = ROOT / ".github" / "workflows"
 WORKFLOW = WORKFLOWS / "ci.yml"
@@ -31,6 +33,12 @@ def job(name: str) -> str:
     match = re.search(rf"(?ms)^  {re.escape(name)}:\n(.*?)(?=^  \S|\Z)", workflow_text())
     assert match is not None, f"the workflow has no {name} job"
     return match[1]
+
+
+def supported_cppcheck_versions() -> list[str]:
+    """The versions of cppcheck in the README's table of those that the engine supports, oldest first."""
+    section = README.read_text(encoding="utf-8").partition("\n### cppcheck versions\n")[2].partition("\n#")[0]
+    return re.findall(r"(?m)^\| (\d+\.\d+\.\d+) \|", section)
 
 
 def pinned_packages(locks: list[str]) -> set[str]:
@@ -256,6 +264,27 @@ class ProjectValidatorFindingsTest(unittest.TestCase):
         self.assertIn(f"grep -q '{words}' mutmut.log", job("mutation-testing"))
         assert MUTMUT is not None and MUTMUT.origin is not None
         self.assertIn(words, Path(MUTMUT.origin).with_name("__main__.py").read_text(encoding="utf-8"))
+
+
+class CppcheckVersionsTest(unittest.TestCase):
+    """CI tests the oldest and the newest cppcheck that the engine supports (#143)."""
+
+    def test_ci_builds_the_oldest_and_the_newest_version_that_the_readme_lists(self) -> None:
+        listed = supported_cppcheck_versions()
+        self.assertGreater(len(listed), 1)
+        self.assertEqual(re.findall(r'(?m)^ +- cppcheck: "([\d.]+)"$', job("cppcheck")), [listed[0], listed[-1]])
+
+    def test_the_oldest_version_listed_is_the_oldest_that_the_engine_takes(self) -> None:
+        major, minor, _ = supported_cppcheck_versions()[0].split(".")
+        self.assertEqual((int(major), int(minor)), cppcheck_engine.OLDEST_VERSION)
+
+    def test_the_job_checks_what_it_built_and_that_the_engine_takes_it_before_the_tests(self) -> None:
+        steps = job("cppcheck")
+        checks = steps.index('test "$(cppcheck --version)" = "Cppcheck $VERSION"')
+        takes = steps.index("sys.exit(unavailable())")
+        self.assertLess(checks, takes)
+        self.assertLess(takes, steps.index("python -W error -m pytest"))
+        self.assertIn("sha256sum --check", steps)
 
 
 if __name__ == "__main__":

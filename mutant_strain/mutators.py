@@ -66,16 +66,19 @@ PARSING_ENGINES: dict[Engine, ParsingEngine] = {
 }
 
 
-def engine_is_available(engine: Engine) -> bool:
-    return engine not in PARSING_ENGINES or PARSING_ENGINES[engine].is_available()
+def unavailable(engine: Engine) -> str | None:
+    """Why `engine` cannot run here, or None when it can: the lexer always can."""
+    return PARSING_ENGINES[engine].unavailable() if engine in PARSING_ENGINES else None
 
 
 def resolve_engine(requested: Engine) -> Engine:
-    """The engine `requested` names, or the one `auto` prefers of those installed; raises EngineError if it is missing."""
+    """The engine `requested` names, or the one `auto` prefers of those that can run; raises EngineError with why the
+    one it names cannot."""
     if requested is Engine.AUTO:
-        return next(engine for engine in ENGINE_PREFERENCE if engine_is_available(engine))
-    if not engine_is_available(requested):
-        raise EngineError(PARSING_ENGINES[requested].MISSING)
+        return next(engine for engine in ENGINE_PREFERENCE if unavailable(engine) is None)
+    problem = unavailable(requested)
+    if problem is not None:
+        raise EngineError(problem)
     return requested
 
 

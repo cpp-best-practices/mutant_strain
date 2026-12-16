@@ -37,7 +37,7 @@ mutant_strain changes your code in small ways (`<` becomes `<=`, `&&` becomes `|
 - Linux, where it is developed and has run real projects. CI also runs the test suite on macOS. Windows is untested.
 - Optional:
   - `tree-sitter`: the engine `--engine auto` picks when it is installed (pip, the `tree-sitter` extra)
-  - `cppcheck`: for `--engine cppcheck`
+  - `cppcheck` 2.13 or later: for `--engine cppcheck` (see [cppcheck versions](#cppcheck-versions))
   - `textual`: the live TUI, `--ui live` (pip, the `ui` extra)
 
 ## Install
@@ -355,7 +355,7 @@ are:
 | --- | --- | --- | --- |
 | `tree-sitter` | the `tree-sitter` extra | 99.9% | 3.0% |
 | `lexer` | nothing | 100% | 3.0% |
-| `cppcheck` | `cppcheck` on `PATH` | 99.9% | 0.3% |
+| `cppcheck` | [`cppcheck` 2.13 or later](#cppcheck-versions) on `PATH` | 99.9% | 0.3% |
 
 The figures are from [a comparison on five projects](https://github.com/cpp-best-practices/mutant_strain/issues/99);
 the lexer's second one is from the same mutants since it tells a declaration from an expression (it was 12.9%),
@@ -407,6 +407,29 @@ lexer.
 `constexpr` and `consteval` functions that only the compiler evaluates run no line, so no test "executes" them.
 mutant_strain finds them in the files the test programs are compiled from, lists their lines as not mutated, and mutates
 them with `--compile-time`: a mutant that makes a `static_assert` fail is `killed_at_compile_time`.
+
+### cppcheck versions
+
+`--engine cppcheck` needs cppcheck 2.13 or later. It refuses an older one, or one whose version it cannot read, with
+what `cppcheck --version` says. Each version below was built from its release and run on the five projects of the
+table of engines above ([#143](https://github.com/cpp-best-practices/mutant_strain/issues/143)). CI builds the first
+and the last of them and runs the tests with each.
+
+| cppcheck | Shipped by | Of the mutants that compile, it finds | Of its mutants, do not compile |
+| --- | --- | ---: | ---: |
+| 2.13.0 | Ubuntu 24.04 | 99.9% | 0.4% |
+| 2.14.2 | Alpine 3.21 and 3.22 | 99.9% | 0.4% |
+| 2.17.1 | Debian 13 | 99.9% | 0.4% |
+| 2.18.3 | Fedora 41 to 43, Alpine 3.23 | 99.9% | 0.3% |
+| 2.19.0 | Ubuntu 26.04 | 99.9% | 0.3% |
+| 2.20.1 | Fedora 44 | 99.9% | 0.3% |
+| 2.21.1 | FreeBSD, MacPorts | 99.9% | 0.3% |
+| 2.22.0 | Debian 14, Fedora 45 | 99.9% | 0.3% |
+| 2.23.0 | Homebrew, Arch Linux | 99.9% | 0.3% |
+
+Older versions lose mutants without a word. 2.7 to 2.10 (Ubuntu 22.04, EPEL 9, Debian 12) do not report a macro that
+they cannot expand: they dump what they made of the file, and the engine would mutate that rather than stop. 2.11 and
+2.12 cannot read a source of zlib. A version newer than the last one tested is taken.
 
 ### Why each class
 
@@ -733,7 +756,8 @@ or the `tree-sitter` extra. The end-to-end tests configure and mutate a small CM
 CI runs more than the tests: formatting and lint (`ruff`), types (`mypy --strict`), a coverage threshold, function size
 limits (`lizard`), copy-paste detection, a fuzz target, and mutation testing of the functions a pull request changes.
 `.github/workflows/ci.yml` has each command, and `requirements-ci.txt` pins the tools. The tests on Ubuntu and the
-coverage run have `cppcheck` from Ubuntu's package; the tests on macOS skip those that need it.
+coverage run have `cppcheck` from Ubuntu's package, and two jobs build the oldest and the newest version that the
+engine supports and run the tests with each; the tests on macOS skip those that need `cppcheck`.
 
 The code is in `mutant_strain/`: `cli.py` reads the options, `runner.py` drives a run, `mutators.py` and the three
 `*_engine.py` files find the mutants, `build.py`, `ctest.py` and `coverage.py` run the tools, and `report.py`,

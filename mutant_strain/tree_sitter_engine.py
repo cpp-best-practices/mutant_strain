@@ -37,8 +37,9 @@ PREPROCESSOR_CONDITIONALS = frozenset({"preproc_if", "preproc_elif"})
 LOGICAL_OPERATORS = frozenset({"&&", "||"})
 
 
-def is_available() -> bool:
-    return all(importlib.util.find_spec(module) is not None for module in MODULES)
+def unavailable() -> str | None:
+    """`MISSING` when a package that the engine needs is not installed."""
+    return None if all(importlib.util.find_spec(module) is not None for module in MODULES) else MISSING
 
 
 @functools.cache

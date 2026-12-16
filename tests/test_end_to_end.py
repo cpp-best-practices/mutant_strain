@@ -450,11 +450,11 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn(f"✓ mutation engine: {engine}", stdout)
         self.assertEqual(self.mutant_states(), states)
 
-    @unittest.skipUnless(tree_sitter_engine.is_available(), "needs the tree-sitter and tree-sitter-cpp packages")
+    @unittest.skipUnless(tree_sitter_engine.unavailable() is None, "needs the tree-sitter and tree-sitter-cpp packages")
     def test_tree_sitter_engine(self) -> None:
         self.assert_engine_skips_declarators("tree-sitter", SINGLE_TEST_STATES)
 
-    @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
+    @unittest.skipUnless(cppcheck_engine.unavailable() is None, "needs cppcheck 2.13 or later on PATH")
     def test_cppcheck_engine(self) -> None:
         self.assert_engine_skips_declarators("cppcheck", TYPED_SINGLE_TEST_STATES)
 
@@ -584,7 +584,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("as test code, because a test runs the program they are built into: src/tool.cpp", stderr)
         self.assertIn("not_test_code", stderr)
 
-    @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
+    @unittest.skipUnless(cppcheck_engine.unavailable() is None, "needs cppcheck 2.13 or later on PATH")
     def test_cppcheck_engine_does_not_mutate_test_code(self) -> None:
         self.assert_test_code_is_not_mutated("cppcheck")
 
@@ -615,7 +615,7 @@ class EndToEndTest(unittest.TestCase):
 
     def test_auto_engine_mutates_a_source_cppcheck_cannot_parse_without_a_word_of_cppcheck(self) -> None:
         self.use_a_macro_of_the_header(SUPPORTED_MACRO_DEFINITION)
-        engine = Engine.TREE_SITTER if tree_sitter_engine.is_available() else Engine.LEXER
+        engine = Engine.TREE_SITTER if tree_sitter_engine.unavailable() is None else Engine.LEXER
 
         exit_code, stdout, stderr = self.run_sample_tests("auto")
 
@@ -624,7 +624,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertNotIn("cppcheck", stdout + stderr)
         self.assertEqual(self.mutant_states(), SINGLE_TEST_STATES)
 
-    @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
+    @unittest.skipUnless(cppcheck_engine.unavailable() is None, "needs cppcheck 2.13 or later on PATH")
     def test_cppcheck_engine_stops_at_a_source_it_cannot_parse(self) -> None:
         self.use_a_macro_of_the_header(SUPPORTED_MACRO_DEFINITION)
 
@@ -635,7 +635,7 @@ class EndToEndTest(unittest.TestCase):
         self.assertIn("[unknownMacro], with what the build gives the preprocessor; it is read alone", stdout)
         self.assertIn("[unknownMacro], or pass --engine lexer", stderr)
 
-    @unittest.skipUnless(cppcheck_engine.is_available(), "needs cppcheck on PATH")
+    @unittest.skipUnless(cppcheck_engine.unavailable() is None, "needs cppcheck 2.13 or later on PATH")
     def test_cppcheck_engine_reads_a_source_with_the_headers_of_the_build(self) -> None:
         self.use_a_macro_of_the_header()
 

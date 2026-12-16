@@ -61,7 +61,7 @@ def sites(source: str) -> list[str]:
     return [f"{site.line}:{site.column} {site.text}{'x' if site.negates else ''}" for site in found]
 
 
-@unittest.skipUnless(tree_sitter_engine.is_available(), "needs the tree-sitter and tree-sitter-cpp packages")
+@unittest.skipUnless(tree_sitter_engine.unavailable() is None, "needs the tree-sitter and tree-sitter-cpp packages")
 class UnplacedTokenTest(unittest.TestCase):
     """A token that the parser could not place is an operator when the lexer reads one there."""
 
@@ -100,7 +100,7 @@ class UnplacedTokenTest(unittest.TestCase):
         self.assertEqual(sites("int f() { return Size{1} * b; }\n"), ["1:26 *"])
 
 
-@unittest.skipUnless(tree_sitter_engine.is_available(), "needs the tree-sitter and tree-sitter-cpp packages")
+@unittest.skipUnless(tree_sitter_engine.unavailable() is None, "needs the tree-sitter and tree-sitter-cpp packages")
 class OneOperandTest(unittest.TestCase):
     """Of the operators before their one operand, those that negate it are sites."""
 
@@ -111,7 +111,7 @@ class OneOperandTest(unittest.TestCase):
         self.assertEqual(sites("int f(int x) { return +x * ~x; }"), ["1:26 *"])
 
 
-@unittest.skipUnless(tree_sitter_engine.is_available(), "needs the tree-sitter and tree-sitter-cpp packages")
+@unittest.skipUnless(tree_sitter_engine.unavailable() is None, "needs the tree-sitter and tree-sitter-cpp packages")
 class TemplateArgumentsTest(unittest.TestCase):
     """`a < b && c > d` reads as `a<b && c>` and `d`: a template name with its arguments, and what follows it."""
 
@@ -181,7 +181,7 @@ class TemplateArgumentsTest(unittest.TestCase):
         self.assertEqual(sites(source), ["2:22 <", "2:28 &&", "2:36 >", "2:40 +"])
 
 
-@unittest.skipUnless(tree_sitter_engine.is_available(), "needs the tree-sitter and tree-sitter-cpp packages")
+@unittest.skipUnless(tree_sitter_engine.unavailable() is None, "needs the tree-sitter and tree-sitter-cpp packages")
 class BitFieldTest(unittest.TestCase):
     """A constructor after a macro reads as a bit-field, with the base it initializes as the width."""
 
@@ -192,7 +192,7 @@ class BitFieldTest(unittest.TestCase):
         self.assertEqual(sites("struct S { unsigned a : 4 + 4; };\n"), ["1:27 +"])
 
 
-@unittest.skipUnless(tree_sitter_engine.is_available(), "needs the tree-sitter and tree-sitter-cpp packages")
+@unittest.skipUnless(tree_sitter_engine.unavailable() is None, "needs the tree-sitter and tree-sitter-cpp packages")
 class DamagedExpressionTest(unittest.TestCase):
     """A class named after a macro reads as a function: its constructors are calls, their parameters expressions."""
 

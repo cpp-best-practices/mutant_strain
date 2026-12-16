@@ -31,8 +31,8 @@ jobs:
           python -m pip install --require-hashes -r requirements-ci.txt
           python -m pip install --no-deps --no-build-isolation -e .
 
-      # The tests of the cppcheck engine run cppcheck, and are skipped where it is missing. Ubuntu's package is the
-      # version that they were written with; Homebrew has a newer one, which they have not run with yet.
+      # The tests of the cppcheck engine run cppcheck, and are skipped where it is missing. The macOS jobs leave them
+      # to the cppcheck job, which builds the oldest and the newest version that the engine supports.
       - name: Install cppcheck
         if: runner.os == 'Linux'
         run: |
@@ -72,6 +72,57 @@ jobs:
         run: |
           python -m coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
           python -m coverage report
+
+  # The oldest and the newest cppcheck that the engine supports (the README's cppcheck versions), each built from the
+  # source of its release, with the whole suite run on each.
+  cppcheck:
+    name: cppcheck ${{ matrix.cppcheck }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cppcheck: "2.13.0"
+            sha256: 8229afe1dddc3ed893248b8a723b428dc221ea014fbc76e6289840857c03d450
+          - cppcheck: "2.23.0"
+            sha256: ea25fe22db2b8570f8a08b38ffd1d669ef08428a84e64a22089e5a9c5a1d17b6
+    env:
+      VERSION: ${{ matrix.cppcheck }}
+      SHA256: ${{ matrix.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install mutant_strain
+        run: |
+          python -m pip install --require-hashes -r requirements-ci.txt
+          python -m pip install --no-deps --no-build-isolation -e .
+
+      # 2.13 asks for an older CMake than CMake 4 reads, which the policy minimum allows.
+      - name: Build cppcheck
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/cppcheck.tar.gz" "https://github.com/danmar/cppcheck/archive/refs/tags/$VERSION.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/cppcheck.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/cppcheck.tar.gz" -C "$RUNNER_TEMP"
+          cmake -S "$RUNNER_TEMP/cppcheck-$VERSION" -B "$RUNNER_TEMP/cppcheck-build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/cppcheck" \
+            -DFILESDIR="$RUNNER_TEMP/cppcheck/share/cppcheck"
+          cmake --build "$RUNNER_TEMP/cppcheck-build" --parallel "$(nproc)"
+          cmake --install "$RUNNER_TEMP/cppcheck-build"
+          echo "$RUNNER_TEMP/cppcheck/bin" >> "$GITHUB_PATH"
+
+      - name: Check that the engine takes it
+        run: |
+          test "$(cppcheck --version)" = "Cppcheck $VERSION"
+          python -c "import sys; from mutant_strain.cppcheck_engine import unavailable; sys.exit(unavailable())"
+
+      - name: Test
+        run: python -W error -m pytest
 
   fuzzing:
     name: fuzzing
